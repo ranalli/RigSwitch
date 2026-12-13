@@ -4,26 +4,30 @@
 
 A lightweight Windows system tray utility that automatically manages custom HID game controller profiles (such as VIRPIL, Simucube, or Heusinkveld setups), companion apps (such as **JoyToKey**, **SimHub**, or **VoiceAttack**), Windows default audio devices, and microphone hotkeys based on which trigger executables are running.
 
-**Current version: 8.6.0**
+**Current version: 8.7.0**
 
-## Quick Start
+## Keyboard & mouse, and VR (8.7)
 
-### Option 1: Run directly from PowerShell
-```powershell
-Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1'' | iex"'
-```
-Accept the UAC prompt. Avoid launching this through `Win + R`, which is more likely to trigger antivirus warnings.
+Two new pages in the sidebar under **Set up**.
 
-### Option 2: Local script (antivirus-friendly)
-```powershell
-$dir = Join-Path $env:LOCALAPPDATA 'RigSwitch'
-New-Item -ItemType Directory -Path $dir -Force | Out-Null
-$ps1 = Join-Path $dir 'RigSwitch.ps1'
-Invoke-RestMethod 'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1' -OutFile $ps1
-Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ps1`""
-```
+**Keyboard & Mouse**
+- **Windows settings, applied with Apply:** pointer speed (1-20), mouse acceleration (Enhance pointer precision), scroll lines (or one screen at a time), key repeat delay and rate, and the Sticky/Filter/Toggle Keys shortcut pop-ups.
+- **Device list:** every connected keyboard and mouse with its connection, VID/PID and vendor software status. Wootility and Logitech G HUB are detected, as well as Razer Synapse, SteelSeries GG and Corsair iCUE, with buttons to open Wootility and G HUB.
+- **Vendor profiles:** Wooting and Logitech keep per-game profiles in their own software and on the device; RigSwitch doesn't change those. To have the software open with a game, add it as a companion app.
 
-You can also download the `.ps1` manually and run it with the same `-File` command.
+**Per-profile keyboard and mouse settings:** each profile's page is now called **Performance & input** and has a **Keyboard and mouse** section. While the profile is active it can set:
+- **Pointer speed, scroll lines, key repeat delay and rate**
+- **Block the Windows keys** (left and right Win; Win+L still works)
+- **Turn off the Sticky/Filter/Toggle Keys shortcuts**
+
+Everything is put back when the profile ends, or at the next start after a crash.
+
+**VR**
+- **Status:** whether SteamVR is installed (found in any Steam library) and running, and whether the headset, controller dongles and headset speakers and mic are detected. A list of the Valve devices Windows sees is shown too.
+- **Start SteamVR** and **Restart SteamVR:** restart closes every SteamVR process first. It's the usual fix when tracking or the headset gets stuck.
+- **Create a VR profile:** a profile that turns on while SteamVR runs, switches to the headset's speakers and mic, and keeps USB ports awake.
+- **Stability tweaks:** **Keep VR headset USB devices powered** (also on the Tweaks tab, category VR) and **USB selective suspend off**. Both are reversible.
+- **Controller battery, tracking and base stations** stay in SteamVR itself.
 
 ## Xbox pads, Bluetooth pairings and Steam Input on the Joystick IDs page (8.6)
 
@@ -119,6 +123,24 @@ Nothing moved inside the pages, so every button and setting is where it was befo
 - **Persistent startup:** Registers an elevated Scheduled Task (`RigSwitch`) that starts the app at logon without a UAC prompt.
 - **Safety:** Enforces single-instance execution. On exit it returns to the idle state and unmutes any inputs it was controlling (see [How It Works](#how-it-works)).
 
+## Quick Start
+
+### Option 1: Run directly from PowerShell
+```powershell
+Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1'' | iex"'
+```
+Accept the UAC prompt. Avoid launching this through `Win + R`, which is more likely to trigger antivirus warnings.
+
+### Option 2: Local script (antivirus-friendly)
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'RigSwitch'
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+$ps1 = Join-Path $dir 'RigSwitch.ps1'
+Invoke-RestMethod 'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1' -OutFile $ps1
+Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ps1`""
+```
+
+You can also download the `.ps1` manually and run it with the same `-File` command.
 
 ### First run
 
