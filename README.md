@@ -6,7 +6,7 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 **Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude.
 
-**Current version: 8.8.1**
+**Current version: 8.8.2**
 
 ## Quick Start
 
@@ -80,7 +80,7 @@ A new **Displays** page (under **Set up**) and a **Displays** page in each profi
 - **Turn on / Turn off:** a monitor that's turned off is removed from the desktop, and most monitors then go to standby.
 - **Make primary.**
 - **Set resolution / refresh:** pick from the modes the monitor supports.
-- **Safety net:** every manual change asks **Keep / Revert** and goes back by itself after 15 seconds, in case you can't see the screen.
+- **Safety net:** every manual change asks **Keep / Revert** and goes back by itself if you don't answer, in case you can't see the screen. The time is 15 seconds by default. Raise it with **Undo a change after (s)** on the Displays page (5 seconds to 10 minutes), or under tray > **Displays** > **Undo a change after**, if you need time to walk to another desk or rig. Profile switches never ask.
 - **Saved layouts:** arrange the monitors the way you want, then click **Save current layout as...** (for example "Desk" with two monitors on, or "Racing rig" with the three rig monitors on). A layout records which monitors are on, the primary, positions, resolution and refresh rate.
 - **Default layout:** **When no profile is active, use:** picks the layout RigSwitch goes back to whenever no profile is running.
 - **Tray menu:** right-click the tray icon > **Displays** for the same actions without opening the window: switch layouts, turn monitors on or off, change the primary monitor and pick the default layout.
@@ -235,7 +235,7 @@ Right-click the tray icon to access:
 | Menu item | What it does |
 |---|---|
 | **Open RigSwitch...** | Opens the manager window (also double-click the icon). |
-| **Displays** | Apply a saved display layout (the current one is ticked), turn single monitors on or off, choose the primary monitor, pick the layout used when no profile is active, save the current layout, or open the display settings. Each change asks **Keep / Revert** and goes back by itself after 15 seconds. |
+| **Displays** | Apply a saved display layout (the current one is ticked), turn single monitors on or off, choose the primary monitor, pick the layout used when no profile is active, save the current layout, or open the display settings. Each change asks **Keep / Revert** and goes back by itself after the undo time, which **Undo a change after** sets (15 s by default). |
 | **Enable '*Profile*' Profile (Manual)** | Forces a profile on, overriding automatic detection. Click again to return to automatic mode. |
 | **+ Create New Profile...** | Wizard: controllers, trigger executables, secondary apps, optional audio devices, and optional profile-specific mic hotkeys. |
 | **Manage Profiles** | Per profile: select controllers, set audio devices, set mic hotkeys, add/remove trigger executables, add/remove secondary apps, or delete the profile. |
