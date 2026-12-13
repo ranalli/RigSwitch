@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.5.1'
+$script:AppVersion  = '8.5.2'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -1549,7 +1549,7 @@ public class JoyMonitor : NativeWindow
         return null;
     }
 
-    static void ApplyKnownController(JoyDevice d, List<ushort> usages)
+    static void ApplyKnownController(JoyDevice d, List<int> usages)
     {
         string id = (d.InstanceId ?? "").ToUpperInvariant();
         if (id.Contains("{00001124-")) d.Connection = "Bluetooth";
