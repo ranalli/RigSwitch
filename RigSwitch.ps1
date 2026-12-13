@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.7.0'
+$script:AppVersion  = '8.7.1'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -2710,6 +2710,15 @@ namespace AudioMirrorNs
             }
             catch { return null; }
         }
+        [StructLayout(LayoutKind.Sequential)] struct LastInput { public uint Size; public uint Time; }
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput li);
+        // Milliseconds since the last keyboard or mouse input (Windows also counts controller input that resets the idle timer)
+        public static uint IdleMs()
+        {
+            LastInput li = new LastInput(); li.Size = 8;
+            if (!GetLastInputInfo(ref li)) return uint.MaxValue;
+            return unchecked((uint)Environment.TickCount - li.Time);
+        }
         public static void Release(object o)
         {
             try { if (o != null && Marshal.IsComObject(o)) Marshal.FinalReleaseComObject(o); } catch { }
@@ -2963,7 +2972,7 @@ namespace AudioMirrorNs
                         nextCheck = Environment.TickCount + 200;
                         float pk;
                         if (meter.GetPeakValue(out pk) == 0 && pk > 0.0001f) lastSound = Environment.TickCount;
-                        else if (unchecked(Environment.TickCount - lastSound) > limit * 1000) { pause = true; break; }
+                        else if (unchecked(Environment.TickCount - lastSound) > limit * 1000 && Native.IdleMs() > (uint)limit * 1000) { pause = true; break; }   // silent AND no keyboard/mouse/controller input
                     }
                     Thread.Sleep(1);
                 }
@@ -11381,7 +11390,7 @@ $script:UiTipText = [ordered]@{
     PerfWinKey      = 'Swallows the left and right Windows keys while the profile is active.'
     PerfPointer     = 'Pointer speed while this profile is active; put back when it ends.'
     BtnMirSave      = 'Saves the main mirror list, buffer and pause setting, and starts or updates mirroring.'
-    MirPauseChk     = 'While mirroring is running its audio streams stop Windows from sleeping. With this on, after the set time with no sound every stream is closed so the PC can sleep normally; the first sound brings mirroring back within about a tenth of a second. The display timeout is never affected either way.'
+    MirPauseChk     = 'While mirroring is running its audio streams stop Windows from sleeping. With this on, once there has been no sound AND no keyboard, mouse or controller input for the set time, every stream is closed so the PC can sleep normally; the first sound brings mirroring back within about a tenth of a second. The display timeout is never affected either way.'
     MirPauseSec     = 'How many seconds of silence before mirroring pauses. Applies to every profile.'
     BtnFmtMatch     = 'Output devices only: finds the sample rate every output supports natively (48 kHz preferred) and sets them all to it, each at its best bit depth, so mirroring never has to resample. Shows the plan first; current formats are saved for undo.'
     BtnFmtMatchIn   = 'Input devices only (microphones, capture devices): compared only with each other and matched to their own common sample rate (48 kHz preferred). Shows the plan first; current formats are saved for undo.'
@@ -11941,7 +11950,7 @@ function Initialize-ManagerWindow {
     $ui.MirPauseChk.Text = 'Pause mirroring after'; $ui.MirPauseChk.Location = UiPt 14 212; $ui.MirPauseChk.AutoSize = $true
     $ui.MirPauseSec = New-Object System.Windows.Forms.NumericUpDown
     $ui.MirPauseSec.Minimum = 5; $ui.MirPauseSec.Maximum = 3600; $ui.MirPauseSec.Location = UiPt 176 210; $ui.MirPauseSec.Size = UiSz 70 24
-    $lmp = New-UiLabel 'seconds of silence (closes the streams so the PC can sleep; resumes when sound plays)' 252 213 ($W - 300) 20 'Top,Left,Right'
+    $lmp = New-UiLabel 'seconds of silence while the PC is idle (closes the streams so it can sleep; resumes when sound plays)' 252 213 ($W - 300) 20 'Top,Left,Right'
     $ui.MirNote.ForeColor = $script:Theme.Muted
     $gbMir.Controls.AddRange(@($ui.MirMainList, $lmd, $ui.MirMainDelay, $lmb, $ui.MirBuffer, $ui.BtnMirSave, $ui.BtnFmtMatch, $ui.BtnFmtMatchIn, $ui.BtnFmtUndo, $ui.MirNote, $ui.MirPauseChk, $ui.MirPauseSec, $lmp))
     $lm3 = New-UiLabel 'Connected audio devices and where they are used' 12 412 600 20
