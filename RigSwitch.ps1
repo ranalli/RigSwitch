@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.5.0'
+$script:AppVersion  = '8.5.1'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -3670,7 +3670,8 @@ $script:AppSettings = [pscustomobject]@{
     ShowNotifications = $true
     MirrorBufferMs    = 15
     MirrorPauseSec    = 30
-    Theme             = 'Light'   # Light, Dark or System (follow Windows)   # close mirror streams after this much silence so the PC can sleep (0 = never)
+    Theme             = 'Light'   # Light, Dark or System (follow Windows)
+    HiddenDevices     = @()       # instance IDs kept out of the profile controller lists   # close mirror streams after this much silence so the PC can sleep (0 = never)
     AutoFixInterfaces = $true
     CacheCompiledHelpers = $true
     SafetyCheck15s    = $true
@@ -3857,6 +3858,7 @@ function Load-Config {
                 if ($null -ne $raw.Settings.AutoCheckUpdates) { $script:AppSettings.AutoCheckUpdates = [bool]$raw.Settings.AutoCheckUpdates }
                 if ($null -ne $raw.Settings.AutoUpdate) { $script:AppSettings.AutoUpdate = [bool]$raw.Settings.AutoUpdate }
                 if ($null -ne $raw.Settings.ShowNotifications) { $script:AppSettings.ShowNotifications = [bool]$raw.Settings.ShowNotifications }
+                if ($raw.Settings.HiddenDevices) { $script:AppSettings.HiddenDevices = @($raw.Settings.HiddenDevices | Where-Object { $_ } | ForEach-Object { [string]$_ }) }
                 if ($raw.Settings.Theme -in @('Light', 'Dark', 'System')) { $script:AppSettings.Theme = [string]$raw.Settings.Theme }
                 if ($null -ne $raw.Settings.MirrorPauseSec) { $script:AppSettings.MirrorPauseSec = [Math]::Max(0, [Math]::Min(3600, [int]$raw.Settings.MirrorPauseSec)) }
                 if ($null -ne $raw.Settings.MirrorBufferMs) { $script:AppSettings.MirrorBufferMs = [Math]::Max(5, [Math]::Min(60, [int]$raw.Settings.MirrorBufferMs)) }
@@ -3939,16 +3941,19 @@ function Get-DeviceConnection([string]$Id) {
 }
 
 # Friendly model names for common controllers whose drivers report a generic name
-$script:KnownControllerNames = @{
-    'VID_054C&PID_05C4' = 'DualShock 4'; 'VID_054C&PID_09CC' = 'DualShock 4'; 'VID_054C&PID_0BA0' = 'DualShock 4 (USB wireless adapter)'
-    'VID_054C&PID_0CE6' = 'DualSense'; 'VID_054C&PID_0DF2' = 'DualSense Edge'; 'VID_054C&PID_0268' = 'DualShock 3'
-    'VID_057E&PID_2009' = 'Switch Pro Controller'; 'VID_057E&PID_2006' = 'Joy-Con (L)'; 'VID_057E&PID_2007' = 'Joy-Con (R)'
-    'VID_045E&PID_02E0' = 'Xbox One S controller'; 'VID_045E&PID_02FD' = 'Xbox One S controller'; 'VID_045E&PID_02EA' = 'Xbox One S controller'
-    'VID_045E&PID_0B12' = 'Xbox Series X|S controller'; 'VID_045E&PID_0B13' = 'Xbox Series X|S controller'; 'VID_045E&PID_0B20' = 'Xbox Series X|S controller'
-    'VID_045E&PID_0B00' = 'Xbox Elite Series 2 controller'; 'VID_045E&PID_0B05' = 'Xbox Elite Series 2 controller'; 'VID_045E&PID_0B22' = 'Xbox Elite Series 2 controller'
-    'VID_045E&PID_028E' = 'Xbox 360 controller'; 'VID_045E&PID_02D1' = 'Xbox One controller'; 'VID_045E&PID_02DD' = 'Xbox One controller'; 'VID_045E&PID_0B21' = 'Xbox Adaptive Controller'
-    'VID_28DE&PID_1102' = 'Steam Controller'; 'VID_28DE&PID_1142' = 'Steam Controller'; 'VID_28DE&PID_1205' = 'Steam Deck controls'
-    'VID_046D&PID_C216' = 'Logitech F310 (DirectInput)'; 'VID_046D&PID_C21D' = 'Logitech F310 (XInput)'; 'VID_046D&PID_C219' = 'Logitech F710 (DirectInput)'; 'VID_046D&PID_C21F' = 'Logitech F710 (XInput)'
+function Get-KnownControllerName([string]$VidPid) {
+    $t = @{
+        'VID_054C&PID_05C4' = 'DualShock 4'; 'VID_054C&PID_09CC' = 'DualShock 4'; 'VID_054C&PID_0BA0' = 'DualShock 4 (USB wireless adapter)'
+        'VID_054C&PID_0CE6' = 'DualSense'; 'VID_054C&PID_0DF2' = 'DualSense Edge'; 'VID_054C&PID_0268' = 'DualShock 3'
+        'VID_057E&PID_2009' = 'Switch Pro Controller'; 'VID_057E&PID_2006' = 'Joy-Con (L)'; 'VID_057E&PID_2007' = 'Joy-Con (R)'
+        'VID_045E&PID_02E0' = 'Xbox One S controller'; 'VID_045E&PID_02FD' = 'Xbox One S controller'; 'VID_045E&PID_02EA' = 'Xbox One S controller'
+        'VID_045E&PID_0B12' = 'Xbox Series X|S controller'; 'VID_045E&PID_0B13' = 'Xbox Series X|S controller'; 'VID_045E&PID_0B20' = 'Xbox Series X|S controller'
+        'VID_045E&PID_0B00' = 'Xbox Elite Series 2 controller'; 'VID_045E&PID_0B05' = 'Xbox Elite Series 2 controller'; 'VID_045E&PID_0B22' = 'Xbox Elite Series 2 controller'
+        'VID_045E&PID_028E' = 'Xbox 360 controller'; 'VID_045E&PID_02D1' = 'Xbox One controller'; 'VID_045E&PID_02DD' = 'Xbox One controller'; 'VID_045E&PID_0B21' = 'Xbox Adaptive Controller'
+        'VID_28DE&PID_1102' = 'Steam Controller'; 'VID_28DE&PID_1142' = 'Steam Controller'; 'VID_28DE&PID_1205' = 'Steam Deck controls'
+        'VID_046D&PID_C216' = 'Logitech F310 (DirectInput)'; 'VID_046D&PID_C21D' = 'Logitech F310 (XInput)'; 'VID_046D&PID_C219' = 'Logitech F710 (DirectInput)'; 'VID_046D&PID_C21F' = 'Logitech F710 (XInput)'
+    }
+    return $t[$VidPid]
 }
 
 function Get-AvailableGameControllers([switch]$All) {
@@ -3978,7 +3983,7 @@ function Get-AvailableGameControllers([switch]$All) {
     # Over Bluetooth, Xbox, PlayStation and Switch pads appear as HID game controllers and are found above.
     $xinput = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
         ($_.Class -in @('XnaComposite', 'XboxComposite', 'XInput') -or $_.FriendlyName -match '(?i)xbox.*(controller|gamepad|gaming device)|controller \(xbox|xinput') -and
-        $_.FriendlyName -notmatch '(?i)adapter|receiver|headset|audio|chat' -and $_.InstanceId -notlike 'HID\*' -and $_.InstanceId -notlike 'SWD\*'
+        $_.FriendlyName -notmatch '(?i)adapter|receiver|headset|audio|chat|bluetooth' -and $_.InstanceId -notmatch '^(HID|SWD|BTH|BTHLE|BTHENUM|BTHLEDEVICE|BTHHFENUM)\\'
     })
     if ($xinput.Count) { $devices = @($devices) + $xinput }
     if ($All) {
@@ -4002,7 +4007,7 @@ function Get-AvailableGameControllers([switch]$All) {
 
         $actualProductName = ($busDesc, $parentBusDesc, $parentName, $oemName, $_.FriendlyName | Where-Object { $_ } | Select-Object -First 1)
         # Generic names ("Wireless Controller", "HID-compliant game controller") -> the model name when we know it
-        $known = if ($vidPid) { $script:KnownControllerNames[$vidPid] } else { $null }
+        $known = if ($vidPid) { Get-KnownControllerName $vidPid } else { $null }
         if ($known -and ([string]$actualProductName -match '(?i)^(wireless controller|hid-compliant game controller|bluetooth.*|xbox.*controller|controller|pro controller|usb input device)$' -or -not $actualProductName)) { $actualProductName = $known }
 
         [PSCustomObject]@{
@@ -4023,7 +4028,7 @@ function Get-AvailableGameControllers([switch]$All) {
 }
 
 function Show-ControllerPickerDialog([string]$ProfileName, [string[]]$PreselectedIds = @()) {
-    $controllers = Get-AvailableGameControllers
+    $controllers = @(Get-AvailableGameControllers | Where-Object { -not (Test-DeviceHidden $_.InstanceId) -or $PreselectedIds -contains $_.InstanceId })
 
     # Preserve any previously saved InstanceIds that might currently be unplugged/offline
     $knownMap = @{}
@@ -5208,6 +5213,39 @@ function Get-RelatedSummary($ProfileObj, [string[]]$DeviceIds) {
         $ids = @($m[$ProfileObj.Name])
     } finally { $ProfileObj.IncludeRelated = $saved; $ProfileObj.DeviceIds = $savedIds }
     return $ids.Count
+}
+
+# ---------- Hidden devices (kept out of every profile's controller list) ----------
+function Test-DeviceHidden([string]$InstanceId) {
+    return (@($script:AppSettings.HiddenDevices) -contains $InstanceId)
+}
+
+function Set-DevicesHidden([string[]]$InstanceIds, [bool]$Hide) {
+    $list = [System.Collections.Generic.List[string]]::new()
+    foreach ($x in @($script:AppSettings.HiddenDevices)) { if ($x) { $list.Add([string]$x) } }
+    $n = 0
+    foreach ($id in @($InstanceIds | Where-Object { $_ })) {
+        $has = $list.Contains($id)
+        if ($Hide -and -not $has) { $list.Add($id); $n++ }
+        elseif (-not $Hide -and $has) { [void]$list.Remove($id); $n++ }
+    }
+    if ($n -eq 0) { return }
+    $script:AppSettings.HiddenDevices = @($list)
+    Save-Config
+    Write-Log "$(if ($Hide) { 'Hid' } else { 'Unhid' }) $n device(s) $(if ($Hide) { 'from' } else { 'in' }) profile lists."
+    Fill-ControllerList
+    Fill-DeviceList
+    Update-DevHideButton
+}
+
+# The Devices tab button reads Unhide when every selected device is hidden
+function Update-DevHideButton {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.BtnDevHide) { return }
+    $ids = @($ui.DevList.SelectedItems | ForEach-Object { [string]$_.Tag })
+    $allHidden = ($ids.Count -gt 0 -and @($ids | Where-Object { -not (Test-DeviceHidden $_) }).Count -eq 0)
+    $ui.BtnDevHide.Text = if ($allHidden) { 'Unhide' } else { 'Hide from profiles' }
+    $ui.BtnDevHide.Enabled = ($ids.Count -gt 0)
 }
 
 function Set-DeviceStateById([string]$InstanceId, [bool]$Enable) {
@@ -7231,7 +7269,10 @@ Get-AvailableGameControllers -All:$All
 '@
 
 function Start-DeviceScan([bool]$All, [scriptblock]$OnDone) {
-    $defs = "function Get-DeviceDisplayStatus {`n$(${function:Get-DeviceDisplayStatus})`n}`nfunction Get-AvailableGameControllers {`n$(${function:Get-AvailableGameControllers})`n}"
+    $defs = ''
+    foreach ($fn in @('Get-DeviceDisplayStatus', 'ConvertTo-VidPid', 'Get-DeviceConnection', 'Get-KnownControllerName', 'Get-AvailableGameControllers')) {
+        $defs += "function $fn {`n$((Get-Item "function:$fn").ScriptBlock)`n}`n"
+    }
     Start-BgTask -Name 'Scanning USB controllers' -Script $script:DeviceScanScript -Parameters @{ Defs = $defs; All = $All } -OnDone $OnDone
 }
 
@@ -8844,6 +8885,7 @@ function Fill-ControllerList([switch]$FromProfile) {
             if ($added.ContainsKey($id)) { continue }
             if (-not $ui.CtlAllHid.Checked -and -not $d.IsGameController) { continue }
             if ($d.Kind -in @('Keyboard', 'Mouse')) { continue }   # never let a profile disable a keyboard or mouse
+            if (Test-DeviceHidden $id) { continue }                 # hidden with Hide from profiles
             $rows += ,@($id, $false); $added[$id] = $true
         }
         foreach ($r in $rows) {
@@ -9095,6 +9137,8 @@ function Fill-DeviceList {
             [void]$it.SubItems.Add((([string]$d.VidPid) -replace '&', ' '))
             $kindText = if ($d.Kind) { [string]$d.Kind } elseif ($d.IsGameController) { 'Game controller' } else { 'HID device' }
             if ($d.Connection -and $d.Kind -ne 'Extra interface') { $kindText += " ($($d.Connection))" }
+            $hidden = Test-DeviceHidden ([string]$d.InstanceId)
+            if ($hidden) { $kindText += ', hidden' }
             [void]$it.SubItems.Add($kindText)
             $awake = [string]$script:AwakeInfo[([string]$d.InstanceId).ToUpperInvariant()]
             [void]$it.SubItems.Add($awake)
@@ -9104,10 +9148,12 @@ function Fill-DeviceList {
             $it.UseItemStyleForSubItems = $false
             $it.SubItems[1].ForeColor = if ($d.Status -eq 'Enabled') { $script:Theme.Ok } elseif ($d.Status -eq 'Disabled') { $script:Theme.Muted } else { $script:Theme.Warn }
             if ($awake -match 'INPUT:|Power request') { $it.SubItems[4].ForeColor = $script:Theme.Bad } elseif ($awake) { $it.SubItems[4].ForeColor = $script:Theme.Muted }
+            if ($hidden) { foreach ($k in @(0, 2, 3, 5, 6)) { $it.SubItems[$k].ForeColor = $script:Theme.Muted } }
             [void]$lv.Items.Add($it)
         }
     } finally { $lv.EndUpdate() }
     $ui.DevCount.Text = if ($null -eq $script:DeviceCache) { 'Not scanned yet' } else { "$($lv.Items.Count) device(s) shown" }
+    Update-DevHideButton
 }
 
 function Set-SelectedDevicesState([bool]$Enable) {
@@ -10730,6 +10776,7 @@ $script:UiTipText = [ordered]@{
     BtnDevEnable    = 'Enables the selected device(s) in Windows.'
     BtnDevDisable   = 'Disables the selected device(s) in Windows. Keyboards and mice are never disabled.'
     BtnDevCopy      = 'Copies the selected device''s instance ID to the clipboard.'
+    BtnDevHide      = 'Hides the selected devices from every profile''s controller list (for things like Bluetooth LE entries you never want to pick). Hidden devices stay listed here, greyed out; select them and click Unhide to bring them back. Right-click for more, including Copy instance ID.'
     BtnDevJoy       = 'Opens Windows'' Game Controllers (joy.cpl).'
     BtnDevMgr       = 'Opens Windows Device Manager.'
     BtnDevTest      = 'Opens the selected controller in the Controller Test tab.'
@@ -11144,6 +11191,7 @@ function Initialize-ManagerWindow {
     $ui.BtnDevEnable = New-UiButton 'Enable' 306 12 80 30
     $ui.BtnDevDisable = New-UiButton 'Disable' 392 12 80 30
     $ui.BtnDevCopy = New-UiButton 'Copy instance ID' 478 12 124 30
+    $ui.BtnDevHide = New-UiButton 'Hide from profiles' 478 12 124 30
     $ui.BtnDevJoy = New-UiButton 'Game Controllers...' 608 12 136 30
     $ui.BtnDevMgr = New-UiButton 'Device Manager' 750 12 120 30
     $ui.BtnDevTest = New-UiButton 'Test input' 876 12 100 30
@@ -11154,7 +11202,7 @@ function Initialize-ManagerWindow {
     $ui.DevAwakeNote = New-UiLabel 'Click the button to see which devices send input, hold stay-awake requests or can wake the PC.' 300 ($H - 34) ($W - 564) 32 'Bottom,Left,Right'
     $ui.DevAwakeNote.ForeColor = $script:Theme.Muted
     $ui.DevList.MultiSelect = $true
-    $cDev.Controls.AddRange(@($ui.BtnDevRefresh, $ui.DevAllHid, $ui.BtnDevEnable, $ui.BtnDevDisable, $ui.BtnDevCopy, $ui.BtnDevJoy, $ui.BtnDevMgr, $ui.BtnDevTest, $ui.DevCount, $ui.DevList, $ui.BtnDevAwake, $ui.DevAwakeNote))
+    $cDev.Controls.AddRange(@($ui.BtnDevRefresh, $ui.DevAllHid, $ui.BtnDevEnable, $ui.BtnDevDisable, $ui.BtnDevHide, $ui.BtnDevJoy, $ui.BtnDevMgr, $ui.BtnDevTest, $ui.DevCount, $ui.DevList, $ui.BtnDevAwake, $ui.DevAwakeNote))
     $ui.DevScan = New-UiScanIndicator $cDev 12 ($H - 28)
 
     # ================= Controller Test tab =================
@@ -11896,6 +11944,41 @@ function Register-ManagerEvents {
         if ($ids.Count -gt 0) { [System.Windows.Forms.Clipboard]::SetText(($ids -join "`r`n")); $script:UI.StatusText.Text = "Copied $($ids.Count) instance ID(s)." }
     })
     $ui.BtnDevMgr.Add_Click({ try { Start-Process -FilePath 'devmgmt.msc' } catch { } })
+    $ui.BtnDevHide.Add_Click({
+        $ids = @($script:UI.DevList.SelectedItems | ForEach-Object { [string]$_.Tag })
+        if ($ids.Count -eq 0) { return }
+        $allHidden = (@($ids | Where-Object { -not (Test-DeviceHidden $_) }).Count -eq 0)
+        Set-DevicesHidden $ids (-not $allHidden)
+    })
+    $ui.DevList.Add_SelectedIndexChanged({ Update-DevHideButton })
+    $devMenu = New-Object System.Windows.Forms.ContextMenuStrip
+    $miDevHide = $devMenu.Items.Add('Hide from profile lists')
+    $miDevUnhide = $devMenu.Items.Add('Unhide')
+    [void]$devMenu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $miDevCopy = $devMenu.Items.Add('Copy instance ID')
+    $miDevHide.Add_Click({ Set-DevicesHidden @($script:UI.DevList.SelectedItems | ForEach-Object { [string]$_.Tag }) $true })
+    $miDevUnhide.Add_Click({ Set-DevicesHidden @($script:UI.DevList.SelectedItems | ForEach-Object { [string]$_.Tag }) $false })
+    $miDevCopy.Add_Click({
+        $ids = @($script:UI.DevList.SelectedItems | ForEach-Object { [string]$_.Tag })
+        if ($ids.Count -gt 0) { [System.Windows.Forms.Clipboard]::SetText(($ids -join "`r`n")); $script:UI.StatusText.Text = "Copied $($ids.Count) instance ID(s)." }
+    })
+    $ui.DevList.ContextMenuStrip = $devMenu
+    # Profile controller list: hide from here, unhide everything from here
+    $ctlMenu = New-Object System.Windows.Forms.ContextMenuStrip
+    $miCtlHide = $ctlMenu.Items.Add('Hide from profile lists')
+    $miCtlUnhide = $ctlMenu.Items.Add('Unhide all hidden devices')
+    $ctlMenu.Add_Opening({
+        param($s, $e)
+        $sel = @($script:UI.CtlList.SelectedItems | Where-Object { $_.Tag -and -not $_.Checked })
+        $s.Items[0].Enabled = ($sel.Count -gt 0)
+        $s.Items[0].Text = if ($script:UI.CtlList.SelectedItems.Count -and $sel.Count -eq 0) { 'Hide from profile lists (untick it first)' } else { 'Hide from profile lists' }
+        $n = @($script:AppSettings.HiddenDevices).Count
+        $s.Items[1].Text = "Unhide all hidden devices ($n)"
+        $s.Items[1].Enabled = ($n -gt 0)
+    })
+    $miCtlHide.Add_Click({ Set-DevicesHidden @($script:UI.CtlList.SelectedItems | Where-Object { $_.Tag -and -not $_.Checked } | ForEach-Object { [string]$_.Tag }) $true })
+    $miCtlUnhide.Add_Click({ Set-DevicesHidden @($script:AppSettings.HiddenDevices) $false })
+    $ui.CtlList.ContextMenuStrip = $ctlMenu
 
     # ----- Audio tab -----
     $ui.BtnMAudRefresh.Add_Click({ Fill-MainAudio })
