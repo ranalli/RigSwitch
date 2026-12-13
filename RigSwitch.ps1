@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.4.2'
+$script:AppVersion  = '8.5.0'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -1015,6 +1015,9 @@ public class JoyDevice
     public int Pid;
     public bool IsXInput;
     public int XIndex;
+    public string Family = "";       // PlayStation, Xbox, Nintendo, ... (known controllers only)
+    public string Connection = "";   // USB, Bluetooth, Bluetooth LE, Wireless
+    public string Battery = "";      // XInput controllers: battery level or "wired"
     public bool Connected = true;
     public List<JoyAxis> Axes = new List<JoyAxis>();
     public List<JoyAxis> Hats = new List<JoyAxis>();
@@ -1061,6 +1064,10 @@ public class JoyMonitor : NativeWindow
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     [DllImport("xinput1_4.dll")] static extern int XInputGetState(int index, out XState state);
     [DllImport("xinput1_4.dll")] static extern int XInputSetState(int index, ref XVibration vibration);
+    [DllImport("xinput1_4.dll")] static extern int XInputGetBatteryInformation(int index, byte devType, out XBattery info);
+    [StructLayout(LayoutKind.Sequential)]
+    struct XBattery { public byte Type; public byte Level; }
+    static long[] xBatteryAt = new long[4];
 
     const int WM_INPUT = 0x00FF, WM_INPUT_DEVICE_CHANGE = 0x00FE;
     const uint RID_INPUT = 0x10000003, RIDI_DEVICENAME = 0x20000007, RIDI_DEVICEINFO = 0x2000000B, RIDI_PREPARSEDDATA = 0x20000005;
@@ -1258,6 +1265,7 @@ public class JoyMonitor : NativeWindow
             d.ButtonNames[i] = (i + 1).ToString();
             d.ButtonReport[i] = usageReport[usages[i]];
         }
+        ApplyKnownController(d, usages);
 
         // Axes and hat switches
         if (nVal > 0)
@@ -1484,6 +1492,92 @@ public class JoyMonitor : NativeWindow
         return true;
     }
 
+    // ----- Known controllers: friendly names, connection type and button labels -----
+    static readonly string[] PsButtons = new string[] { "Square", "Cross", "Circle", "Triangle", "L1", "R1", "L2", "R2", "Share", "Options", "L3", "R3", "PS", "Touchpad", "Mute" };
+    static readonly string[] Ps5Buttons = new string[] { "Square", "Cross", "Circle", "Triangle", "L1", "R1", "L2", "R2", "Create", "Options", "L3", "R3", "PS", "Touchpad", "Mute", "Fn L", "Fn R", "Paddle L", "Paddle R" };
+    static readonly string[] SwitchButtons = new string[] { "B", "A", "Y", "X", "L", "R", "ZL", "ZR", "Minus", "Plus", "LS", "RS", "Home", "Capture" };
+
+    static string KnownName(int vid, int pid, out string family, out string[] buttons)
+    {
+        family = ""; buttons = null;
+        if (vid == 0x054C)
+        {
+            family = "PlayStation";
+            switch (pid)
+            {
+                case 0x05C4: case 0x09CC: buttons = PsButtons; return "DualShock 4";
+                case 0x0BA0: buttons = PsButtons; return "DualShock 4 (USB wireless adapter)";
+                case 0x0CE6: buttons = Ps5Buttons; return "DualSense";
+                case 0x0DF2: buttons = Ps5Buttons; return "DualSense Edge";
+                case 0x0268: return "DualShock 3";
+            }
+            return "PlayStation controller";
+        }
+        if (vid == 0x057E)
+        {
+            family = "Nintendo";
+            switch (pid)
+            {
+                case 0x2009: buttons = SwitchButtons; return "Switch Pro Controller";
+                case 0x2006: return "Joy-Con (L)";
+                case 0x2007: return "Joy-Con (R)";
+                case 0x2017: return "SNES Controller (Switch Online)";
+                case 0x2019: return "N64 Controller (Switch Online)";
+            }
+            return "Nintendo controller";
+        }
+        if (vid == 0x045E)
+        {
+            family = "Xbox";
+            switch (pid)
+            {
+                case 0x02E0: case 0x02FD: return "Xbox One S controller";
+                case 0x0B05: case 0x0B22: return "Xbox Elite Series 2 controller";
+                case 0x0B13: case 0x0B20: return "Xbox Series X|S controller";
+                case 0x0B21: return "Xbox Adaptive Controller";
+            }
+            return "Xbox controller";
+        }
+        if (vid == 0x2DC8) { family = "8BitDo"; return "8BitDo controller"; }
+        if (vid == 0x28DE) { family = "Steam"; return pid == 0x1205 ? "Steam Deck controls" : "Steam Controller"; }
+        if (vid == 0x046D && (pid == 0xC216 || pid == 0xC218 || pid == 0xC219 || pid == 0xC21D || pid == 0xC21E || pid == 0xC21F)) { family = "Logitech"; return "Logitech gamepad (F310/F510/F710)"; }
+        if (vid == 0x0F0D) { family = "HORI"; return "HORI controller"; }
+        if (vid == 0x0E6F) { family = "PDP"; return "PDP controller"; }
+        if (vid == 0x24C6) { family = "PowerA"; return "PowerA controller"; }
+        if (vid == 0x1532) { family = "Razer"; return null; }
+        if (vid == 0x2563 || vid == 0x0079) { family = "Generic"; return null; }
+        return null;
+    }
+
+    static void ApplyKnownController(JoyDevice d, List<ushort> usages)
+    {
+        string id = (d.InstanceId ?? "").ToUpperInvariant();
+        if (id.Contains("{00001124-")) d.Connection = "Bluetooth";
+        else if (id.Contains("{00001812-")) d.Connection = "Bluetooth LE";
+        else if (id.StartsWith("HID\\VID_") || id.Contains("\\VID_")) d.Connection = "USB";
+        string family; string[] buttons;
+        string known = KnownName(d.Vid, d.Pid, out family, out buttons);
+        d.Family = family;
+        // Replace generic product strings ("Wireless Controller", "Controller 054C:0CE6") with the model name
+        if (known != null)
+        {
+            string n = d.Name ?? "";
+            bool generic = n.Length == 0 || n.StartsWith("Controller ") || n.Equals("Wireless Controller", StringComparison.OrdinalIgnoreCase)
+                || n.IndexOf("game controller", StringComparison.OrdinalIgnoreCase) >= 0 || n.Equals("Pro Controller", StringComparison.OrdinalIgnoreCase);
+            if (generic) d.Name = known;
+            else if (n.IndexOf(known, StringComparison.OrdinalIgnoreCase) < 0 && family == "PlayStation") d.Name = known + " (" + n + ")";
+        }
+        // Xbox pads over Bluetooth also appear through XInput; label this one so the two entries can be told apart
+        if (family == "Xbox") d.Name += " (HID view)";
+        if (buttons != null)
+        {
+            for (int i = 0; i < d.ButtonNames.Length && i < buttons.Length; i++)
+            {
+                if (usages[i] == i + 1) d.ButtonNames[i] = buttons[i];   // only when the buttons are numbered 1..n as expected
+            }
+        }
+    }
+
     // ----- XInput (Xbox-compatible controllers): polled by the view -----
     static readonly ushort[] XMasks = new ushort[] { 0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080 };
     static readonly string[] XNames = new string[] { "A", "B", "X", "Y", "LB", "RB", "Back", "Start", "LS", "RS" };
@@ -1533,6 +1627,25 @@ public class JoyMonitor : NativeWindow
             d.Baselined.Add(0);
             if (s.Packet != d.XPacket) { d.XPacket = s.Packet; CountReport(d, now); }
             else if (now - d.RateStart >= 1000) { d.Hz = d.RateCount * 1000.0 / (now - d.RateStart); d.RateStart = now; d.RateCount = 0; }
+            if (now - xBatteryAt[i] > 5000 || d.Battery.Length == 0)
+            {
+                xBatteryAt[i] = now;
+                try
+                {
+                    XBattery b;
+                    if (XInputGetBatteryInformation(i, 0, out b) == 0)
+                    {
+                        if (b.Type == 1) { d.Battery = "wired"; d.Connection = "USB"; }
+                        else if (b.Type == 2 || b.Type == 3)
+                        {
+                            d.Connection = "Wireless";
+                            d.Battery = "battery " + (b.Level == 3 ? "full" : b.Level == 2 ? "medium" : b.Level == 1 ? "low" : "empty");
+                        }
+                        else if (b.Type == 0xFF) { d.Battery = "battery unknown"; d.Connection = "Wireless"; }
+                    }
+                }
+                catch { d.Battery = " "; }
+            }
             SetAxis(d.Axes[0], s.LX, now); SetAxis(d.Axes[1], s.LY, now);
             SetAxis(d.Axes[2], s.RX, now); SetAxis(d.Axes[3], s.RY, now);
             SetAxis(d.Axes[4], s.LT, now); SetAxis(d.Axes[5], s.RT, now);
@@ -1763,6 +1876,7 @@ public class JoystickView : Control
     {
         g.DrawString(d.Name, bold, ink, x, y);
         string info = (d.IsXInput ? "XInput slot " + (d.XIndex + 1) : "VID " + d.Vid.ToString("X4") + "  PID " + d.Pid.ToString("X4"))
+            + (d.Connection.Length > 0 ? "   |   " + d.Connection : "") + (d.Battery.Trim().Length > 0 ? ", " + d.Battery : "")
             + "   |   " + Math.Round(d.Hz) + " reports/s   |   " + d.Axes.Count + " axes, " + d.Buttons.Length + " buttons, " + d.Hats.Count + " hat(s)";
         g.DrawString(info, small, muted, x, y + 20);
         y += 42;
@@ -1871,6 +1985,7 @@ public class JoystickView : Control
             g.DrawString(d.Name + (d.Connected ? "" : "   (disconnected)"), bold, ink, pad, y);
             y += 24;
             string info = (d.IsXInput ? "XInput slot " + (d.XIndex + 1) : "VID " + d.Vid.ToString("X4") + "   PID " + d.Pid.ToString("X4"))
+                + (d.Connection.Length > 0 ? "     |     " + d.Connection : "") + (d.Battery.Trim().Length > 0 ? ", " + d.Battery : "")
                 + "     |     " + Math.Round(d.Hz) + " reports/s"
                 + "     |     " + d.Axes.Count + " axes, " + d.Buttons.Length + " buttons, " + d.Hats.Count + " hat(s)";
             g.DrawString(info, small, muted, pad, y);
@@ -3805,6 +3920,37 @@ function Get-DeviceDisplayStatus($DeviceObj) {
     return [string]$DeviceObj.Status
 }
 
+# VID/PID of a device in the usual "VID_xxxx&PID_yyyy" form, from USB and Bluetooth instance IDs alike.
+# Bluetooth:    HID\{00001124-...}_VID&0002054C_PID&0CE6\...      Bluetooth LE: ...Dev_VID&02045e_PID&0b13...
+function ConvertTo-VidPid([string]$Id) {
+    if (-not $Id) { return $null }
+    if ($Id -match 'VID_([0-9A-F]{4})&PID_([0-9A-F]{4})') { return ('VID_{0}&PID_{1}' -f $Matches[1], $Matches[2]).ToUpperInvariant() }
+    if ($Id -match 'VID&(?:[0-9A-F]{4}|[0-9A-F]{2})?([0-9A-F]{4})_PID&([0-9A-F]{4})') { return ('VID_{0}&PID_{1}' -f $Matches[1], $Matches[2]).ToUpperInvariant() }
+    return $null
+}
+
+# Connection type from an instance ID
+function Get-DeviceConnection([string]$Id) {
+    $u = ([string]$Id).ToUpperInvariant()
+    if ($u.Contains('{00001124-')) { return 'Bluetooth' }
+    if ($u.Contains('{00001812-')) { return 'Bluetooth LE' }
+    if ($u -match '^(HID|USB)\\VID_') { return 'USB' }
+    return ''
+}
+
+# Friendly model names for common controllers whose drivers report a generic name
+$script:KnownControllerNames = @{
+    'VID_054C&PID_05C4' = 'DualShock 4'; 'VID_054C&PID_09CC' = 'DualShock 4'; 'VID_054C&PID_0BA0' = 'DualShock 4 (USB wireless adapter)'
+    'VID_054C&PID_0CE6' = 'DualSense'; 'VID_054C&PID_0DF2' = 'DualSense Edge'; 'VID_054C&PID_0268' = 'DualShock 3'
+    'VID_057E&PID_2009' = 'Switch Pro Controller'; 'VID_057E&PID_2006' = 'Joy-Con (L)'; 'VID_057E&PID_2007' = 'Joy-Con (R)'
+    'VID_045E&PID_02E0' = 'Xbox One S controller'; 'VID_045E&PID_02FD' = 'Xbox One S controller'; 'VID_045E&PID_02EA' = 'Xbox One S controller'
+    'VID_045E&PID_0B12' = 'Xbox Series X|S controller'; 'VID_045E&PID_0B13' = 'Xbox Series X|S controller'; 'VID_045E&PID_0B20' = 'Xbox Series X|S controller'
+    'VID_045E&PID_0B00' = 'Xbox Elite Series 2 controller'; 'VID_045E&PID_0B05' = 'Xbox Elite Series 2 controller'; 'VID_045E&PID_0B22' = 'Xbox Elite Series 2 controller'
+    'VID_045E&PID_028E' = 'Xbox 360 controller'; 'VID_045E&PID_02D1' = 'Xbox One controller'; 'VID_045E&PID_02DD' = 'Xbox One controller'; 'VID_045E&PID_0B21' = 'Xbox Adaptive Controller'
+    'VID_28DE&PID_1102' = 'Steam Controller'; 'VID_28DE&PID_1142' = 'Steam Controller'; 'VID_28DE&PID_1205' = 'Steam Deck controls'
+    'VID_046D&PID_C216' = 'Logitech F310 (DirectInput)'; 'VID_046D&PID_C21D' = 'Logitech F310 (XInput)'; 'VID_046D&PID_C219' = 'Logitech F710 (DirectInput)'; 'VID_046D&PID_C21F' = 'Logitech F710 (XInput)'
+}
+
 function Get-AvailableGameControllers([switch]$All) {
     $oemNames = @{}
     $oemPaths = @(
@@ -3821,12 +3967,20 @@ function Get-AvailableGameControllers([switch]$All) {
     $isGame = { param($d) $d.FriendlyName -like '*game controller*' -or $d.HardwareID -match 'HID_DEVICE_SYSTEM_GAME' }
     # VID/PIDs of game controllers: other HID interfaces of the same device (e.g. a dash's LED/display interface) are listed too
     $gameVps = @{}
-    foreach ($h in $hidAll) { if ((& $isGame $h) -and $h.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { $gameVps[$Matches[0].ToUpperInvariant()] = $true } }
-    $devices = $hidAll | Where-Object {
+    foreach ($h in $hidAll) { if (& $isGame $h) { $v = ConvertTo-VidPid $h.InstanceId; if ($v) { $gameVps[$v] = $true } } }
+    $devices = @($hidAll | Where-Object {
+        $v = ConvertTo-VidPid $_.InstanceId
         (& $isGame $_) -or
-        ($All -and $_.InstanceId -match '^HID\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') -or
-        ($_.InstanceId -match '^HID\\(VID_[0-9A-F]{4}&PID_[0-9A-F]{4})' -and $gameVps.ContainsKey($Matches[1].ToUpperInvariant()))
-    }
+        ($All -and $_.InstanceId -like 'HID\*' -and $v) -or
+        ($_.InstanceId -like 'HID\*' -and $v -and $gameVps.ContainsKey($v))
+    })
+    # Xbox-style (XInput) controllers on Microsoft's xusb/gip drivers are not HID devices: add them by class or name.
+    # Over Bluetooth, Xbox, PlayStation and Switch pads appear as HID game controllers and are found above.
+    $xinput = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+        ($_.Class -in @('XnaComposite', 'XboxComposite', 'XInput') -or $_.FriendlyName -match '(?i)xbox.*(controller|gamepad|gaming device)|controller \(xbox|xinput') -and
+        $_.FriendlyName -notmatch '(?i)adapter|receiver|headset|audio|chat' -and $_.InstanceId -notlike 'HID\*' -and $_.InstanceId -notlike 'SWD\*'
+    })
+    if ($xinput.Count) { $devices = @($devices) + $xinput }
     if ($All) {
         $devices = @($devices) + @(Get-PnpDevice -PresentOnly -Class Keyboard, Mouse -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '^HID\\' })
     }
@@ -3840,10 +3994,16 @@ function Get-AvailableGameControllers([switch]$All) {
             (Get-PnpDevice -InstanceId $parentId -ErrorAction SilentlyContinue).FriendlyName
         }
 
-        $vidPid = if ($_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { $Matches[0] } else { $null }
+        $vidPid = ConvertTo-VidPid $_.InstanceId
         $oemName = if ($vidPid) { $oemNames[$vidPid] } else { $null }
+        $isXi = ($_.InstanceId -notlike 'HID\*' -and $_.Class -ne 'Keyboard' -and $_.Class -ne 'Mouse')
+        $conn = Get-DeviceConnection $_.InstanceId
+        if ($isXi) { $conn = if ($_.InstanceId -like 'USB\*') { 'USB (XInput)' } else { 'Wireless (XInput)' } }
 
         $actualProductName = ($busDesc, $parentBusDesc, $parentName, $oemName, $_.FriendlyName | Where-Object { $_ } | Select-Object -First 1)
+        # Generic names ("Wireless Controller", "HID-compliant game controller") -> the model name when we know it
+        $known = if ($vidPid) { $script:KnownControllerNames[$vidPid] } else { $null }
+        if ($known -and ([string]$actualProductName -match '(?i)^(wireless controller|hid-compliant game controller|bluetooth.*|xbox.*controller|controller|pro controller|usb input device)$' -or -not $actualProductName)) { $actualProductName = $known }
 
         [PSCustomObject]@{
             DeviceManagerName = $_.FriendlyName
@@ -3851,9 +4011,10 @@ function Get-AvailableGameControllers([switch]$All) {
             InstanceId        = [string]$_.InstanceId
             Status            = (Get-DeviceDisplayStatus $_)
             VidPid            = [string]$vidPid
-            IsGameController  = [bool]($_.FriendlyName -like '*game controller*' -or $_.HardwareID -match 'HID_DEVICE_SYSTEM_GAME')
+            IsGameController  = [bool]($isXi -or $_.FriendlyName -like '*game controller*' -or $_.HardwareID -match 'HID_DEVICE_SYSTEM_GAME')
+            Connection        = [string]$conn
             IsRelated         = [bool]($_.Class -eq 'HIDClass' -and -not ($_.FriendlyName -like '*game controller*' -or $_.HardwareID -match 'HID_DEVICE_SYSTEM_GAME') -and $vidPid -and $gameVps.ContainsKey(([string]$vidPid).ToUpperInvariant()))
-            Kind              = $(if ($_.Class -eq 'Keyboard') { 'Keyboard' } elseif ($_.Class -eq 'Mouse') { 'Mouse' } elseif ($_.FriendlyName -like '*game controller*' -or $_.HardwareID -match 'HID_DEVICE_SYSTEM_GAME') { 'Game controller' } elseif ($vidPid -and $gameVps.ContainsKey(([string]$vidPid).ToUpperInvariant())) { 'Extra interface' } else { 'HID device' })
+            Kind              = $(if ($_.Class -eq 'Keyboard') { 'Keyboard' } elseif ($_.Class -eq 'Mouse') { 'Mouse' } elseif ($isXi) { 'Game controller' } elseif ($_.FriendlyName -like '*game controller*' -or $_.HardwareID -match 'HID_DEVICE_SYSTEM_GAME') { 'Game controller' } elseif ($vidPid -and $gameVps.ContainsKey(([string]$vidPid).ToUpperInvariant())) { 'Extra interface' } else { 'HID device' })
             Interface         = $(if ($_.InstanceId -match '&(MI_[0-9A-F]{2})') { $Matches[1] } else { '' })
         }
     }
@@ -5023,11 +5184,11 @@ function Get-ProfileRelatedMap($Pnp = $null) {
     foreach ($p in $want) {
         $ids = [System.Collections.Generic.List[string]]::new()
         foreach ($cid in @($p.DeviceIds)) {
-            if ([string]$cid -notmatch 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { continue }
-            $vp = $Matches[0].ToUpperInvariant()
+            $vp = ConvertTo-VidPid ([string]$cid)
+            if (-not $vp) { continue }
             foreach ($d in $Pnp) {
                 $iid = [string]$d.InstanceId
-                if (-not $iid.ToUpperInvariant().Contains($vp)) { continue }
+                if ((ConvertTo-VidPid $iid) -ne $vp) { continue }
                 if ($managed.Contains($iid) -or $ids.Contains($iid)) { continue }   # controllers themselves stay with their own profiles
                 if (Test-IsGameControllerPnp $d) { continue }                       # another joystick, not an extra interface
                 $ids.Add($iid)
@@ -5438,6 +5599,13 @@ $script:TweakDefs = @(
     @{ Id = 'MouseAccelOff'; Name = 'Mouse acceleration off (Enhance pointer precision)'; Category = 'Input'; Restart = ''
        Description = 'Makes mouse movement 1:1 with your hand speed, which helps aim consistency. Applies immediately.'
        Kind = 'Mouse' },
+    @{ Id = 'GuideButtonGameBarOff'; Name = 'Xbox button does not open Game Bar'; Category = 'Controllers'; Restart = ''
+       Description = 'Stops the Xbox / guide button on a controller from opening Xbox Game Bar, so the button can be used in games and Steam. Game Bar still opens with Win+G.'
+       Kind = 'Registry'; Items = { @(
+           @{ Hive = 'HKCU'; Key = 'Software\Microsoft\GameBar'; Name = 'UseNexusForGameBarEnabled'; Kind = 'DWord'; Value = 0; Default = 1 }) } },
+    @{ Id = 'WirelessPowerSaveOff'; Name = 'Keep Bluetooth and Xbox wireless adapters powered'; Category = 'Controllers'; Restart = ''
+       Description = 'Untick "Allow the computer to turn off this device to save power" for every Bluetooth radio and Xbox Wireless Adapter. A common fix for wireless controllers that disconnect, lag or need re-pairing after idle or sleep.'
+       Kind = 'WirelessPower' },
     @{ Id = 'UltimatePlan'; Name = 'Add the Ultimate Performance power plan'; Category = 'Power'; Restart = ''
        Description = "Adds Windows' hidden Ultimate Performance plan, which you can then pick for a profile on its Performance page. Uses more power."
        Kind = 'UltimatePlan' }
@@ -5475,6 +5643,27 @@ function Test-RegItemApplied($Item) {
     return ([int]$info.Value -eq [int]$Item.Value)
 }
 
+# ---------- Wireless controller adapters: device power saving ----------
+# Bluetooth radios and Xbox Wireless Adapters, with their "allow the computer to turn off this device" WMI entries
+function Get-WirelessAdapterPower {
+    $devs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+        ($_.Class -eq 'Bluetooth' -and $_.InstanceId -match '^(USB|PCI)\\') -or
+        ($_.FriendlyName -match '(?i)xbox wireless (adapter|receiver)|xbox 360 wireless receiver')
+    })
+    if ($devs.Count -eq 0) { return @() }
+    $pw = @(Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction SilentlyContinue)
+    $out = @()
+    foreach ($d in $devs) {
+        $w = @($pw | Where-Object { $_.InstanceName -like "$($d.InstanceId)*" } | Select-Object -First 1)
+        if ($w.Count) { $out += [pscustomobject]@{ Name = $d.FriendlyName; InstanceId = $d.InstanceId; Wmi = $w[0]; Enabled = [bool]$w[0].Enable } }
+    }
+    return $out
+}
+
+function Set-WirelessAdapterPower($Entry, [bool]$AllowPowerOff) {
+    Set-CimInstance -InputObject $Entry.Wmi -Property @{ Enable = $AllowPowerOff } -ErrorAction Stop
+}
+
 function Get-TweakStatus($Def) {
     try {
         switch ($Def.Kind) {
@@ -5501,6 +5690,14 @@ function Get-TweakStatus($Def) {
             }
             'UltimatePlan' {
                 if (Get-PowerPlans | Where-Object { $_.Name -match 'Ultimate' }) { return 'Applied' }
+                return 'Not applied'
+            }
+            'WirelessPower' {
+                $e = @(Get-WirelessAdapterPower)
+                if ($e.Count -eq 0) { return 'Not available' }
+                $off = @($e | Where-Object { -not $_.Enabled }).Count
+                if ($off -eq $e.Count) { return 'Applied' }
+                if ($off -gt 0) { return 'Partly applied' }
                 return 'Not applied'
             }
         }
@@ -5533,6 +5730,15 @@ function Invoke-TweakApply($Def) {
             $m = Get-MouseAccel
             if ($m) { $backup += [pscustomobject]@{ Mouse = @($m) } }
             if (-not (Set-MouseAccel @(0, 0, 0))) { throw 'Windows did not accept the mouse setting.' }
+        }
+        'WirelessPower' {
+            $e = @(Get-WirelessAdapterPower)
+            if ($e.Count -eq 0) { throw 'No Bluetooth radio or Xbox Wireless Adapter with power management was found.' }
+            foreach ($x in $e) {
+                $backup += [pscustomobject]@{ InstanceId = $x.InstanceId; Enabled = $x.Enabled }
+                Set-WirelessAdapterPower $x $false
+                Write-Log "  $($x.Name): power saving $(if ($x.Enabled) { 'on' } else { 'already off' }) -> off" 'Debug'
+            }
         }
         'UltimatePlan' {
             $out = (& powercfg.exe -duplicatescheme $script:UltimatePlanTemplate 2>&1) -join ' '
@@ -5570,6 +5776,14 @@ function Invoke-TweakRevert($Def) {
         'Mouse' {
             $vals = if ($backup.Count -gt 0 -and $backup[0].Mouse) { [int[]]@($backup[0].Mouse) } else { @(6, 10, 1) }
             [void](Set-MouseAccel $vals)
+        }
+        'WirelessPower' {
+            $e = @(Get-WirelessAdapterPower)
+            foreach ($x in $e) {
+                $b = @($backup | Where-Object { $_.InstanceId -eq $x.InstanceId } | Select-Object -First 1)
+                $allow = if ($b.Count) { [bool]$b[0].Enabled } else { $true }   # Windows default: allowed
+                try { Set-WirelessAdapterPower $x $allow } catch { Write-Log "  $($x.Name): $($_.Exception.Message)" }
+            }
         }
         'UltimatePlan' {
             $plans = @()
@@ -5755,8 +5969,8 @@ function Get-DiCalibEntries([string]$OnlyVidPid = '') {
 
 # The Calibration entry that belongs to a device: the k-th entry of its model for the k-th connected device of that model
 function Get-DeviceCalibEntry([string]$InstanceId) {
-    if ($InstanceId -notmatch 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { return $null }
-    $vp = $Matches[0].ToUpperInvariant()
+    $vp = ConvertTo-VidPid $InstanceId
+    if (-not $vp) { return $null }
     $same = @($script:DeviceCache | Where-Object { $_ -and $_.IsGameController -and ([string]$_.VidPid).ToUpperInvariant() -eq $vp } | Sort-Object InstanceId)
     $k = 0
     for ($i = 0; $i -lt $same.Count; $i++) { if ($same[$i].InstanceId -eq $InstanceId) { $k = $i } }
@@ -5954,17 +6168,17 @@ function Remove-DiGuidRecords([string]$VidPid, [string]$Guid) {
 
 # Other present HID interfaces that share this joystick's VID/PID (the joystick itself excluded)
 function Get-SiblingInterfaces([string]$JoyId) {
-    if ($JoyId -notmatch 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { return @() }
-    $vp = $Matches[0].ToUpperInvariant()
+    $vp = ConvertTo-VidPid $JoyId
+    if (-not $vp) { return @() }
     return @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-        $_.InstanceId -like 'HID\*' -and $_.InstanceId.ToUpperInvariant().Contains($vp) -and $_.InstanceId -ne $JoyId
+        $_.InstanceId -like 'HID\*' -and (ConvertTo-VidPid $_.InstanceId) -eq $vp -and $_.InstanceId -ne $JoyId
     })
 }
 
 # True when DirectInput's record for this model lists another interface but not this joystick
 function Test-WrongDiInterface([string]$JoyId) {
-    if ($JoyId -notmatch 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { return $false }
-    $vp = $Matches[0].ToUpperInvariant()
+    $vp = ConvertTo-VidPid $JoyId
+    if (-not $vp) { return $false }
     $regTails = @(Get-DiModelRecords $vp | Where-Object { $_.Where -eq 'DeviceInstances' } | ForEach-Object { ([string]$_.Name).ToUpperInvariant() })
     if ($regTails.Count -eq 0) { return $false }
     $myTail = ($JoyId -split '\\')[-1].ToUpperInvariant()
@@ -5975,8 +6189,8 @@ function Test-WrongDiInterface([string]$JoyId) {
 
 # Switches the sibling interfaces off, re-registers the joystick, then switches them back on. Returns $true if games see it.
 function Invoke-JoystickReRegister([string]$JoyId, [string]$Name = '') {
-    if ($JoyId -notmatch 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { return $false }
-    $vp = $Matches[0].ToUpperInvariant()
+    $vp = ConvertTo-VidPid $JoyId
+    if (-not $vp) { return $false }
     if (-not $Name) { $Name = $vp }
     $sibs = @(Get-SiblingInterfaces $JoyId | Where-Object { $_.Status -eq 'OK' })
     if ($sibs.Count -eq 0) { Write-Log "Re-register $($Name): no other active interface found." 'Debug'; return $false }
@@ -6023,7 +6237,7 @@ function Repair-ProfileJoystickInterfaces($Prof) {
 }
 
 function Backup-DeviceJoyIds([string]$Reason, [string[]]$InstanceIds) {
-    $vps = @($InstanceIds | Where-Object { $_ -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' } | ForEach-Object { [regex]::Match($_, 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}').Value.ToUpperInvariant() } | Select-Object -Unique)
+    $vps = @($InstanceIds | ForEach-Object { ConvertTo-VidPid $_ } | Where-Object { $_ } | Select-Object -Unique)
     if ($vps.Count) { [void](Backup-JoyRegistry $Reason $vps) }
 }
 
@@ -6851,7 +7065,7 @@ function Show-UnplugCleanup($Row) {
         $script:InPoll = $true
         try {
             if ($c.ResetDi.Checked) {
-                $vps = @($c.VidPid) + @($picked | ForEach-Object { if ($_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { $Matches[0].ToUpperInvariant() } }) | Where-Object { $_ } | Select-Object -Unique
+                $vps = @($c.VidPid) + @($picked | ForEach-Object { ConvertTo-VidPid $_.InstanceId }) | Where-Object { $_ } | Select-Object -Unique
                 [void](Backup-JoyRegistry 'cleanup' @($vps))
                 foreach ($root in @(Get-JoyTableRoots)) {
                     $t = Read-JoyTable $root
@@ -6904,7 +7118,8 @@ function Remove-GhostDevices {
     $ghosts = @()
     try {
         $ghosts = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
-            -not $_.Present -and $_.InstanceId -match '^(HID|USB)\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}'
+            -not $_.Present -and ($_.InstanceId -match '^(HID|USB)\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' -or
+                ($_.InstanceId -like 'HID\{000011*' -and (ConvertTo-VidPid $_.InstanceId)))   # Bluetooth controllers that were removed
         } | Sort-Object FriendlyName)
     } finally { Clear-Busy }
     if ($ghosts.Count -eq 0) {
@@ -8420,9 +8635,9 @@ function Get-SelectedProfile {
 function Get-DeviceUsers([string]$InstanceId) {
     $users = @($script:Profiles | Where-Object { @($_.DeviceIds) -contains $InstanceId } | ForEach-Object { $_.Name })
     # Extra interfaces: profiles that include them (matched by VID/PID, the same way they are switched)
-    if ($users.Count -eq 0 -and $InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') {
-        $vp = $Matches[0]
-        $users = @($script:Profiles | Where-Object { $_.IncludeRelated -and @($_.DeviceIds | Where-Object { $_ -like "*$vp*" }).Count } | ForEach-Object { "$($_.Name) (extra)" })
+    $vp = ConvertTo-VidPid $InstanceId
+    if ($users.Count -eq 0 -and $vp) {
+        $users = @($script:Profiles | Where-Object { $_.IncludeRelated -and @($_.DeviceIds | Where-Object { (ConvertTo-VidPid $_) -eq $vp }).Count } | ForEach-Object { "$($_.Name) (extra)" })
     }
     return $users -join ', '
 }
@@ -8565,8 +8780,8 @@ function Update-RelatedInfo {
     $p = $ui.EditorProfile
     if (-not $p) { $ui.CtlRelatedInfo.Text = ''; return }
     $n = try { [int](Get-RelatedSummary $p @(Get-CheckedControllerOrder)) } catch { 0 }
-    $word = if ($n -eq 1) { 'extra interface' } else { 'extra interfaces' }
-    $ui.CtlRelatedInfo.Text = if ($n -eq 0) { 'No extra interfaces found' } elseif ($ui.CtlRelated.Checked) { "$n $word included" } else { "$n $word available" }
+    $word = if ($n -eq 1) { 'extra device' } else { 'extra devices' }
+    $ui.CtlRelatedInfo.Text = if ($n -eq 0) { 'No extra devices found' } elseif ($ui.CtlRelated.Checked) { "$n $word included" } else { "$n $word available" }
 }
 
 function Get-CheckedControllerOrder {
@@ -8636,7 +8851,7 @@ function Fill-ControllerList([switch]$FromProfile) {
             $d = $byId[$id]
             $name = if ($d) { [string]$d.ActualProductName } else { '(not connected)' }
             $status = if ($d) { [string]$d.Status } elseif ($null -eq $script:DeviceCache) { '(scanning...)' } else { 'Not connected' }
-            $vp = if ($d -and $d.VidPid) { ([string]$d.VidPid) -replace '&', ' ' } elseif ($id -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { $Matches[0] -replace '&', ' ' } else { '' }
+            $vp = if ($d -and $d.VidPid) { ([string]$d.VidPid) -replace '&', ' ' } elseif (ConvertTo-VidPid $id) { (ConvertTo-VidPid $id) -replace '&', ' ' } else { '' }
             $it = New-Object System.Windows.Forms.ListViewItem('')
             [void]$it.SubItems.Add($name)
             [void]$it.SubItems.Add($status)
@@ -8878,7 +9093,9 @@ function Fill-DeviceList {
             $it = New-Object System.Windows.Forms.ListViewItem($label)
             [void]$it.SubItems.Add([string]$d.Status)
             [void]$it.SubItems.Add((([string]$d.VidPid) -replace '&', ' '))
-            [void]$it.SubItems.Add($(if ($d.Kind) { [string]$d.Kind } elseif ($d.IsGameController) { 'Game controller' } else { 'HID device' }))
+            $kindText = if ($d.Kind) { [string]$d.Kind } elseif ($d.IsGameController) { 'Game controller' } else { 'HID device' }
+            if ($d.Connection -and $d.Kind -ne 'Extra interface') { $kindText += " ($($d.Connection))" }
+            [void]$it.SubItems.Add($kindText)
             $awake = [string]$script:AwakeInfo[([string]$d.InstanceId).ToUpperInvariant()]
             [void]$it.SubItems.Add($awake)
             [void]$it.SubItems.Add((Get-DeviceUsers ([string]$d.InstanceId)))
@@ -10932,7 +11149,7 @@ function Initialize-ManagerWindow {
     $ui.BtnDevTest = New-UiButton 'Test input' 876 12 100 30
     $ui.DevCount = New-UiLabel 'Not scanned yet' ($W - 116) 18 104 20 'Top,Right'
     $ui.DevCount.TextAlign = 'MiddleRight'; $ui.DevCount.ForeColor = $script:Theme.Muted
-    $ui.DevList = New-UiListView 12 50 ($W - 24) ($H - 86) @('Device', 230, 'Status', 80, 'VID / PID', 100, 'Type', 104, 'Keeps PC awake', 300, 'Used by profiles', 130, 'Instance ID', 320)
+    $ui.DevList = New-UiListView 12 50 ($W - 24) ($H - 86) @('Device', 230, 'Status', 80, 'VID / PID', 100, 'Type', 170, 'Keeps PC awake', 234, 'Used by profiles', 130, 'Instance ID', 320)
     $ui.BtnDevAwake = New-UiButton 'What keeps the PC awake? (10 s)' ($W - 252) ($H - 34) 240 30 'Bottom,Right'
     $ui.DevAwakeNote = New-UiLabel 'Click the button to see which devices send input, hold stay-awake requests or can wake the PC.' 300 ($H - 34) ($W - 564) 32 'Bottom,Left,Right'
     $ui.DevAwakeNote.ForeColor = $script:Theme.Muted
