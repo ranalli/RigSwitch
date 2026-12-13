@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.1.0'
+$script:AppVersion  = '8.2.0'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 # The old file name is tried if RigSwitch.ps1 isn't published yet.
@@ -1628,16 +1628,38 @@ public class JoystickView : Control
     readonly List<PointF> trail1 = new List<PointF>();
     readonly List<PointF> trail2 = new List<PointF>();
     string lastKey;
-    static readonly Color Accent = Color.FromArgb(0, 120, 215);
-    static readonly Color TestedFill = Color.FromArgb(205, 238, 214);
-    static readonly Color IdleFill = Color.FromArgb(236, 238, 241);
-    static readonly Color Ink = Color.FromArgb(30, 34, 42);
-    static readonly Color Muted = Color.FromArgb(115, 122, 135);
+    // Colours follow the app theme (SetDark)
+    static Color Accent = Color.FromArgb(37, 99, 235);
+    static Color TestedFill = Color.FromArgb(205, 238, 214);
+    static Color IdleFill = Color.FromArgb(236, 238, 241);
+    static Color Ink = Color.FromArgb(30, 34, 42);
+    static Color Muted = Color.FromArgb(115, 122, 135);
+    static Color Surface = Color.White;
+    static Color GridLine = Color.FromArgb(225, 228, 233);
+    static Color Outline = Color.FromArgb(190, 196, 204);
+    static Color RangeFill = Color.FromArgb(200, 222, 248);
+    static Color CenterLine = Color.FromArgb(160, 166, 176);
+    static Color Edge = Color.FromArgb(200, 205, 212);
+
+    public static void SetDark(bool on)
+    {
+        Accent     = on ? Color.FromArgb(59, 130, 246) : Color.FromArgb(37, 99, 235);
+        TestedFill = on ? Color.FromArgb(20, 83, 45)   : Color.FromArgb(205, 238, 214);
+        IdleFill   = on ? Color.FromArgb(45, 52, 64)   : Color.FromArgb(236, 238, 241);
+        Ink        = on ? Color.FromArgb(226, 232, 240) : Color.FromArgb(30, 34, 42);
+        Muted      = on ? Color.FromArgb(148, 163, 184) : Color.FromArgb(115, 122, 135);
+        Surface    = on ? Color.FromArgb(33, 38, 48)   : Color.White;
+        GridLine   = on ? Color.FromArgb(52, 60, 74)   : Color.FromArgb(225, 228, 233);
+        Outline    = on ? Color.FromArgb(75, 85, 101)  : Color.FromArgb(190, 196, 204);
+        RangeFill  = on ? Color.FromArgb(30, 58, 110)  : Color.FromArgb(200, 222, 248);
+        CenterLine = on ? Color.FromArgb(100, 110, 126) : Color.FromArgb(160, 166, 176);
+        Edge       = on ? Color.FromArgb(70, 80, 96)   : Color.FromArgb(200, 205, 212);
+    }
 
     public JoystickView()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Color.White;
+        BackColor = Surface;
         timer.Interval = 33;
         timer.Tick += delegate(object s, EventArgs e) { JoyMonitor.PollXInput(); Invalidate(); };
     }
@@ -1667,11 +1689,11 @@ public class JoystickView : Control
     void DrawPlot(Graphics g, Rectangle r, JoyAxis ax, JoyAxis ay, List<PointF> trail, bool invertY, Font small)
     {
         using (SolidBrush mutedBrush = new SolidBrush(Muted))
-        using (Pen grid = new Pen(Color.FromArgb(225, 228, 233)))
-        using (Pen border = new Pen(Color.FromArgb(190, 196, 204)))
+        using (Pen grid = new Pen(GridLine))
+        using (Pen border = new Pen(Outline))
         {
             g.DrawString(ax.Name + " / " + ay.Name, small, mutedBrush, r.X, r.Y - 16);
-            g.FillRectangle(Brushes.White, r);
+            using (SolidBrush sf0 = new SolidBrush(Surface)) g.FillRectangle(sf0, r);
             g.DrawLine(grid, r.X + r.Width / 2, r.Y, r.X + r.Width / 2, r.Bottom);
             g.DrawLine(grid, r.X, r.Y + r.Height / 2, r.Right, r.Y + r.Height / 2);
             g.DrawEllipse(grid, r);
@@ -1694,10 +1716,10 @@ public class JoystickView : Control
     void DrawHat(Graphics g, Rectangle r, int angle, string label, Font small)
     {
         using (SolidBrush mutedBrush = new SolidBrush(Muted))
-        using (Pen ring = new Pen(Color.FromArgb(190, 196, 204), 2f))
+        using (Pen ring = new Pen(Outline, 2f))
         {
             g.DrawString(label, small, mutedBrush, r.X, r.Y - 16);
-            g.FillEllipse(Brushes.White, r);
+            using (SolidBrush sf1 = new SolidBrush(Surface)) g.FillEllipse(sf1, r);
             g.DrawEllipse(ring, r);
             float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
             if (angle >= 0)
@@ -1758,9 +1780,9 @@ public class JoystickView : Control
         int labelW = 78, textW = 170;
         int barW = Math.Max(80, colW - labelW - textW);
         using (SolidBrush track = new SolidBrush(IdleFill))
-        using (SolidBrush range = new SolidBrush(Color.FromArgb(200, 222, 248)))
+        using (SolidBrush range = new SolidBrush(RangeFill))
         using (SolidBrush fill = new SolidBrush(Accent))
-        using (Pen center = new Pen(Color.FromArgb(160, 166, 176)))
+        using (Pen center = new Pen(CenterLine))
         {
             for (int i = 0; i < d.Axes.Count; i++)
             {
@@ -1792,7 +1814,7 @@ public class JoystickView : Control
             using (SolidBrush on = new SolidBrush(Accent))
             using (SolidBrush tested = new SolidBrush(TestedFill))
             using (SolidBrush idle = new SolidBrush(IdleFill))
-            using (Pen edge = new Pen(Color.FromArgb(200, 205, 212)))
+            using (Pen edge = new Pen(Edge))
             {
                 for (int i = 0; i < d.Buttons.Length; i++)
                 {
@@ -1830,7 +1852,7 @@ public class JoystickView : Control
                 int my = pad;
                 if (!string.IsNullOrEmpty(Note)) { g.DrawString(Note, small, muted, pad, my); my += 22; }
                 int shown = 0;
-                using (Pen sep = new Pen(Color.FromArgb(225, 228, 233)))
+                using (Pen sep = new Pen(GridLine))
                 {
                     foreach (string k in DeviceKeys)
                     {
@@ -1884,9 +1906,9 @@ public class JoystickView : Control
             g.DrawString("Axes  (light blue = range reached, jitter = movement in the last 0.6 s; hands off should be near 0)", small, muted, x0, ry);
             ry += 20;
             using (SolidBrush track = new SolidBrush(IdleFill))
-            using (SolidBrush range = new SolidBrush(Color.FromArgb(200, 222, 248)))
+            using (SolidBrush range = new SolidBrush(RangeFill))
             using (SolidBrush fill = new SolidBrush(Accent))
-            using (Pen center = new Pen(Color.FromArgb(160, 166, 176)))
+            using (Pen center = new Pen(CenterLine))
             {
                 foreach (JoyAxis a in d.Axes)
                 {
@@ -1909,7 +1931,7 @@ public class JoystickView : Control
                 using (SolidBrush on = new SolidBrush(Accent))
                 using (SolidBrush tested = new SolidBrush(TestedFill))
                 using (SolidBrush idle = new SolidBrush(IdleFill))
-                using (Pen edge = new Pen(Color.FromArgb(200, 205, 212)))
+                using (Pen edge = new Pen(Edge))
                 {
                     for (int i = 0; i < d.Buttons.Length; i++)
                     {
@@ -3590,7 +3612,8 @@ $script:AppSettings = [pscustomobject]@{
     LogLevel          = 'Info'
     ShowNotifications = $true
     MirrorBufferMs    = 15
-    MirrorPauseSec    = 30   # close mirror streams after this much silence so the PC can sleep (0 = never)
+    MirrorPauseSec    = 30
+    Theme             = 'Light'   # Light, Dark or System (follow Windows)   # close mirror streams after this much silence so the PC can sleep (0 = never)
     AutoFixInterfaces = $true
     CacheCompiledHelpers = $true
     SafetyCheck15s    = $true
@@ -3775,6 +3798,7 @@ function Load-Config {
                 if ($null -ne $raw.Settings.AutoCheckUpdates) { $script:AppSettings.AutoCheckUpdates = [bool]$raw.Settings.AutoCheckUpdates }
                 if ($null -ne $raw.Settings.AutoUpdate) { $script:AppSettings.AutoUpdate = [bool]$raw.Settings.AutoUpdate }
                 if ($null -ne $raw.Settings.ShowNotifications) { $script:AppSettings.ShowNotifications = [bool]$raw.Settings.ShowNotifications }
+                if ($raw.Settings.Theme -in @('Light', 'Dark', 'System')) { $script:AppSettings.Theme = [string]$raw.Settings.Theme }
                 if ($null -ne $raw.Settings.MirrorPauseSec) { $script:AppSettings.MirrorPauseSec = [Math]::Max(0, [Math]::Min(3600, [int]$raw.Settings.MirrorPauseSec)) }
                 if ($null -ne $raw.Settings.MirrorBufferMs) { $script:AppSettings.MirrorBufferMs = [Math]::Max(5, [Math]::Min(60, [int]$raw.Settings.MirrorBufferMs)) }
                 if ($null -ne $raw.Settings.AutoFixInterfaces) { $script:AppSettings.AutoFixInterfaces = [bool]$raw.Settings.AutoFixInterfaces }
@@ -7190,7 +7214,7 @@ function Show-SettingsDialog {
     $dlg.StartPosition = 'CenterScreen'
     $dlg.TopMost = $true
     try { $dlg.Icon = $script:Tray.Icon } catch { }
-    $dlg.ClientSize = New-Object System.Drawing.Size(390, 428)
+    $dlg.ClientSize = New-Object System.Drawing.Size(390, 462)
 
     $chkStartup = New-Object System.Windows.Forms.CheckBox
     $chkStartup.Text = 'Launch at Startup'
@@ -7253,13 +7277,25 @@ function Show-SettingsDialog {
     $lblLog.AutoSize = $false
     $lblLog.TextAlign = 'MiddleLeft'
     $lblLog.Size = New-Object System.Drawing.Size(60, 24)
-    $lblLog.Location = New-Object System.Drawing.Point(16, 260)
+    $lblLog.Location = New-Object System.Drawing.Point(16, 294)
 
     $cmbLog = New-Object System.Windows.Forms.ComboBox
     $cmbLog.DropDownStyle = 'DropDownList'
     [void]$cmbLog.Items.AddRange(@('Disabled', 'Info', 'Debug'))
     $cmbLog.Size = New-Object System.Drawing.Size(120, 24)
-    $cmbLog.Location = New-Object System.Drawing.Point(80, 260)
+    $cmbLog.Location = New-Object System.Drawing.Point(80, 294)
+
+    $lblTheme = New-Object System.Windows.Forms.Label
+    $lblTheme.Text = 'Theme:'
+    $lblTheme.Size = New-Object System.Drawing.Size(60, 24)
+    $lblTheme.Location = New-Object System.Drawing.Point(16, 260)
+    $cmbTheme = New-Object System.Windows.Forms.ComboBox
+    $cmbTheme.DropDownStyle = 'DropDownList'
+    [void]$cmbTheme.Items.AddRange(@('Light', 'Dark', 'Match Windows'))
+    $cmbTheme.Size = New-Object System.Drawing.Size(140, 24)
+    $cmbTheme.Location = New-Object System.Drawing.Point(80, 257)
+    $cmbTheme.SelectedIndex = switch ([string]$script:AppSettings.Theme) { 'Dark' { 1 } 'System' { 2 } default { 0 } }
+    $script:ThemeAtOpen = [string]$script:AppSettings.Theme
     $idx = $cmbLog.Items.IndexOf([string]$script:AppSettings.LogLevel)
     $cmbLog.SelectedIndex = $(if ($idx -ge 0) { $idx } else { 1 })
 
@@ -7268,21 +7304,21 @@ function Show-SettingsDialog {
     $lblLogHelp.ForeColor = [System.Drawing.SystemColors]::GrayText
     $lblLogHelp.AutoSize = $false
     $lblLogHelp.Size = New-Object System.Drawing.Size(358, 76)
-    $lblLogHelp.Location = New-Object System.Drawing.Point(16, 292)
+    $lblLogHelp.Location = New-Object System.Drawing.Point(16, 326)
 
     $btnFolder = New-Object System.Windows.Forms.Button
     $btnFolder.Text = 'Open config and logs folder'
     $btnFolder.Size = New-Object System.Drawing.Size(200, 28)
-    $btnFolder.Location = New-Object System.Drawing.Point(16, 384)
+    $btnFolder.Location = New-Object System.Drawing.Point(16, 418)
 
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'Close'
     $btnClose.Size = New-Object System.Drawing.Size(90, 28)
-    $btnClose.Location = New-Object System.Drawing.Point(284, 384)
+    $btnClose.Location = New-Object System.Drawing.Point(284, 418)
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.CancelButton = $btnClose
 
-    $dlg.Controls.AddRange(@($chkStartup, $chkAuto, $chkAutoInst, $btnUpdate, $lblVer, $chkNotify, $chkIface, $chkCache, $chkSafety, $lblLog, $cmbLog, $lblLogHelp, $btnFolder, $btnClose))
+    $dlg.Controls.AddRange(@($chkStartup, $chkAuto, $chkAutoInst, $btnUpdate, $lblVer, $chkNotify, $chkIface, $chkCache, $chkSafety, $lblTheme, $cmbTheme, $lblLog, $cmbLog, $lblLogHelp, $btnFolder, $btnClose))
     $tip = New-Object System.Windows.Forms.ToolTip
     $tip.AutoPopDelay = 20000; $tip.InitialDelay = 500; $tip.ShowAlways = $true
     $tip.SetToolTip($chkStartup, 'Starts the app (with admin rights) when you sign in to Windows, via a scheduled task.')
@@ -7293,6 +7329,12 @@ function Show-SettingsDialog {
     $tip.SetToolTip($chkIface, 'When a profile activates, re-registers controllers whose second interface (e.g. a dash''s lights) hides them from games.')
     $tip.SetToolTip($chkCache, 'Keeps the compiled C# helpers in the app folder (checked against SHA-256 hashes) so the app starts faster. Untick to compile in memory every start.')
     $tip.SetToolTip($chkSafety, 'With process events active, also re-checks profiles every 15 s in case Windows missed a program starting or stopping.')
+    $tip.SetToolTip($cmbTheme, 'Light, dark, or follow the Windows app colour setting. The manager window redraws in the new theme when this window closes.')
+    $cmbTheme.Add_SelectedIndexChanged({
+        param($s, $e)
+        $script:AppSettings.Theme = @('Light', 'Dark', 'System')[[Math]::Max(0, $s.SelectedIndex)]
+        Save-Config
+    })
     $tip.SetToolTip($cmbLog, 'Disabled: nothing is logged. Info: normal activity. Debug: everything, for troubleshooting.')
     $tip.SetToolTip($btnFolder, 'Opens the folder with the settings, log, backups and cache.')
     $tip.SetToolTip($btnClose, 'Closes this window. Changes are saved as you make them.')
@@ -7372,6 +7414,7 @@ function Show-SettingsDialog {
     try { Set-ModernStyle $dlg } catch { }
     [void]$dlg.ShowDialog()
     $dlg.Dispose()
+    if ([string]$script:AppSettings.Theme -ne $script:ThemeAtOpen) { Invoke-ThemeChange ([string]$script:AppSettings.Theme) }
     $script:SettingsDialog = $null
 }
 
@@ -7793,6 +7836,125 @@ $script:Theme = @{
     Page        = [System.Drawing.Color]::FromArgb(255, 255, 255)
 }
 
+# Dark palette: same teal-to-blue identity on slate backgrounds
+$script:ThemeLight = $script:Theme.Clone()
+$script:ThemeLight.Surface = [System.Drawing.Color]::White
+$script:ThemeLight.HeaderBtn = [System.Drawing.Color]::White
+$script:ThemeLight.HeaderBtnText = [System.Drawing.Color]::FromArgb(30, 64, 175)
+$script:ThemeLight.HeaderBtnHover = [System.Drawing.Color]::FromArgb(232, 242, 255)
+$script:ThemeDark = @{
+    Grad1          = [System.Drawing.Color]::FromArgb(17, 94, 89)
+    Grad2          = [System.Drawing.Color]::FromArgb(30, 58, 138)
+    Header         = [System.Drawing.Color]::FromArgb(226, 232, 240)
+    HeaderSub      = [System.Drawing.Color]::FromArgb(167, 214, 222)
+    Text           = [System.Drawing.Color]::FromArgb(226, 232, 240)
+    Accent         = [System.Drawing.Color]::FromArgb(37, 99, 235)
+    AccentHover    = [System.Drawing.Color]::FromArgb(59, 130, 246)
+    AccentDown     = [System.Drawing.Color]::FromArgb(29, 78, 216)
+    Accent2        = [System.Drawing.Color]::FromArgb(20, 184, 166)
+    Accent2Text    = [System.Drawing.Color]::FromArgb(94, 234, 212)
+    AccentBg       = [System.Drawing.Color]::FromArgb(17, 66, 66)
+    Hover          = [System.Drawing.Color]::FromArgb(42, 49, 61)
+    Border         = [System.Drawing.Color]::FromArgb(55, 64, 78)
+    Side           = [System.Drawing.Color]::FromArgb(20, 24, 31)
+    Ok             = [System.Drawing.Color]::FromArgb(22, 163, 74)
+    Warn           = [System.Drawing.Color]::FromArgb(217, 119, 6)
+    Bad            = [System.Drawing.Color]::FromArgb(220, 38, 38)
+    Muted          = [System.Drawing.Color]::FromArgb(148, 163, 184)
+    Page           = [System.Drawing.Color]::FromArgb(26, 30, 38)
+    Surface        = [System.Drawing.Color]::FromArgb(33, 38, 48)
+    HeaderBtn      = [System.Drawing.Color]::FromArgb(33, 38, 48)
+    HeaderBtnText  = [System.Drawing.Color]::FromArgb(226, 232, 240)
+    HeaderBtnHover = [System.Drawing.Color]::FromArgb(52, 60, 74)
+}
+$script:IsDark = $false
+
+# Small native helpers for a dark title bar and dark scrollbars (Windows 10 1809+ / Windows 11)
+$script:DarkUiSource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace RigSwitchUi
+{
+    public static class DarkUi
+    {
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr hwnd, string app, string idList);
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+
+        public static void TitleBar(IntPtr hwnd, bool dark)
+        {
+            int v = dark ? 1 : 0;
+            if (DwmSetWindowAttribute(hwnd, 20, ref v, 4) != 0) DwmSetWindowAttribute(hwnd, 19, ref v, 4);
+        }
+        public static void Theme(IntPtr hwnd, string name) { SetWindowTheme(hwnd, name, null); }
+        public static void ListViewHeader(IntPtr listView, string name)
+        {
+            IntPtr h = SendMessage(listView, 0x101F, IntPtr.Zero, IntPtr.Zero);   // LVM_GETHEADER
+            if (h != IntPtr.Zero) SetWindowTheme(h, name, null);
+        }
+    }
+}
+'@
+$script:DarkUiOk = $false
+try { [void](Import-CachedType 'DarkUi' $script:DarkUiSource @() 'RigSwitchUi.DarkUi'); $script:DarkUiOk = $true } catch { Write-Log "Dark mode helpers unavailable: $($_.Exception.Message)" 'Debug' }
+
+function Test-WindowsDarkMode {
+    try { return ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop).AppsUseLightTheme -eq 0) } catch { return $false }
+}
+
+# Mode: Light, Dark or System (follow Windows' app mode)
+function Set-ThemeMode([string]$Mode) {
+    $dark = switch ($Mode) { 'Dark' { $true } 'System' { Test-WindowsDarkMode } default { $false } }
+    $script:IsDark = [bool]$dark
+    $script:Theme = if ($dark) { $script:ThemeDark.Clone() } else { $script:ThemeLight.Clone() }
+    try { if ('JoystickView' -as [type]) { [JoystickView]::SetDark($script:IsDark) } } catch { }
+}
+
+$script:LvHeaderPaint = {
+    param($s, $e)
+    try {
+        $g = $e.Graphics
+        $br = New-Object System.Drawing.SolidBrush($script:Theme.Side); $g.FillRectangle($br, $e.Bounds); $br.Dispose()
+        $pen = New-Object System.Drawing.Pen($script:Theme.Border)
+        $g.DrawLine($pen, $e.Bounds.Left, ($e.Bounds.Bottom - 1), $e.Bounds.Right, ($e.Bounds.Bottom - 1))
+        $g.DrawLine($pen, ($e.Bounds.Right - 1), ($e.Bounds.Top + 4), ($e.Bounds.Right - 1), ($e.Bounds.Bottom - 5))
+        $pen.Dispose()
+        $r = New-Object System.Drawing.Rectangle(($e.Bounds.X + 6), $e.Bounds.Y, [Math]::Max(0, $e.Bounds.Width - 10), $e.Bounds.Height)
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $e.Header.Text, $s.Font, $r, $script:Theme.Text, [System.Windows.Forms.TextFormatFlags]'Left,VerticalCenter,EndEllipsis,SingleLine')
+    } catch { $e.DrawDefault = $true }
+}
+$script:LvDefaultDraw = { param($s, $e) $e.DrawDefault = $true }
+
+function Test-ExplicitColor($Control, [string]$Which) {
+    try { return [bool]$Control.GetType().GetMethod("ShouldSerialize$Which", [System.Reflection.BindingFlags]'Instance,NonPublic,Public').Invoke($Control, @()) } catch { return $false }
+}
+
+# Native dark theming needs window handles, so it runs once the window is shown
+$script:DarkShown = {
+    param($s, $e)
+    try { Set-NativeDark $s } catch { }
+}
+
+function Set-NativeDark($Root) {
+    if (-not $script:DarkUiOk) { return }
+    try { [RigSwitchUi.DarkUi]::TitleBar($Root.Handle, $script:IsDark) } catch { }
+    if (-not $script:IsDark) { return }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Root)
+    while ($stack.Count -gt 0) {
+        $c = $stack.Pop()
+        try {
+            if ($c -is [System.Windows.Forms.ComboBox]) { [RigSwitchUi.DarkUi]::Theme($c.Handle, 'DarkMode_CFD') }
+            elseif ($c -is [System.Windows.Forms.ListView]) { [RigSwitchUi.DarkUi]::Theme($c.Handle, 'DarkMode_Explorer'); [RigSwitchUi.DarkUi]::ListViewHeader($c.Handle, 'DarkMode_ItemsView') }
+            elseif ($c -is [System.Windows.Forms.TreeView] -or $c -is [System.Windows.Forms.TextBoxBase] -or $c -is [System.Windows.Forms.ListBox] -or
+                    ($c -is [System.Windows.Forms.ScrollableControl] -and $c.AutoScroll)) { [RigSwitchUi.DarkUi]::Theme($c.Handle, 'DarkMode_Explorer') }
+        } catch { }
+        foreach ($ch in $c.Controls) { $stack.Push($ch) }
+    }
+}
+
+Set-ThemeMode ([string]$script:AppSettings.Theme)
+
 function UiPt([int]$X, [int]$Y) { return New-Object System.Drawing.Point($X, $Y) }
 function UiSz([int]$W, [int]$H) { return New-Object System.Drawing.Size($W, $H) }
 
@@ -7840,7 +8002,7 @@ function Set-PrimaryButton($B) {
 
 function Set-SecondaryButton($B) {
     $B.FlatStyle = 'Flat'; $B.UseVisualStyleBackColor = $false
-    $B.BackColor = [System.Drawing.Color]::White; $B.ForeColor = $script:Theme.Text
+    $B.BackColor = $script:Theme.Surface; $B.ForeColor = $script:Theme.Text
     $B.FlatAppearance.BorderSize = 1
     $B.FlatAppearance.BorderColor = $script:Theme.Border
     $B.FlatAppearance.MouseOverBackColor = $script:Theme.Hover
@@ -7848,22 +8010,65 @@ function Set-SecondaryButton($B) {
     $B.Cursor = [System.Windows.Forms.Cursors]::Hand
 }
 
-# Restyles a window and everything in it: flat buttons, single-line borders, white pages.
-# Safe to run more than once and on any form; controls that were styled on purpose are left alone.
+# Restyles a window and everything in it: flat buttons, single-line borders, theme colours (light or dark).
+# Controls without their own colour inherit the window's, so only explicitly coloured ones are remapped.
+# Meant for freshly built windows; switching theme rebuilds the manager window.
 function Set-ModernStyle($Root) {
     if (-not $Root) { return }
-    if ($Root -is [System.Windows.Forms.Form] -and $Root.BackColor -eq [System.Drawing.SystemColors]::Control) { $Root.BackColor = [System.Drawing.Color]::White }
+    $T = $script:Theme
+    $dark = $script:IsDark
+    $white = [System.Drawing.Color]::White
+    $lightBacks = @([System.Drawing.SystemColors]::Control, [System.Drawing.SystemColors]::Window, $white, [System.Drawing.SystemColors]::ButtonFace)
+    $darkTexts = @([System.Drawing.SystemColors]::ControlText, [System.Drawing.SystemColors]::WindowText, [System.Drawing.Color]::Black, [System.Drawing.Color]::FromArgb(25, 30, 40), [System.Drawing.Color]::FromArgb(30, 34, 42))
+    if ($Root -is [System.Windows.Forms.Form]) {
+        $Root.BackColor = $(if ($dark) { $T.Page } else { $white })
+        $Root.ForeColor = $T.Text
+        $Root.Remove_Shown($script:DarkShown); $Root.Add_Shown($script:DarkShown)
+    }
     $stack = New-Object System.Collections.Stack
     $stack.Push($Root)
     while ($stack.Count -gt 0) {
         $c = $stack.Pop()
+        if ($c -ne $Root) {
+            # Remap explicit light backgrounds / dark text (dark mode only; light keeps them)
+            if ($dark -and (Test-ExplicitColor $c 'BackColor')) {
+                $bc = $c.BackColor
+                if ($bc.ToArgb() -eq $white.ToArgb() -or $bc -eq [System.Drawing.SystemColors]::Window) { $c.BackColor = $T.Surface }
+                elseif ($bc -eq [System.Drawing.SystemColors]::Control -or $bc -eq [System.Drawing.SystemColors]::ButtonFace) { $c.BackColor = $T.Page }
+            }
+            if (Test-ExplicitColor $c 'ForeColor') {
+                $fc = $c.ForeColor
+                if ($fc -eq [System.Drawing.SystemColors]::GrayText) { $c.ForeColor = $T.Muted }
+                elseif ($dark -and @($darkTexts | Where-Object { $_.ToArgb() -eq $fc.ToArgb() }).Count) { $c.ForeColor = $T.Text }
+            }
+        }
         if ($c -is [System.Windows.Forms.Button]) {
             if ($c.AccessibleDescription -eq 'primary') { Set-PrimaryButton $c }
             elseif ($c.FlatStyle -eq 'Standard' -or $c.FlatStyle -eq 'System') { Set-SecondaryButton $c }
         } elseif ($c -is [System.Windows.Forms.TabPage]) {
-            $c.UseVisualStyleBackColor = $false; $c.BackColor = [System.Drawing.Color]::White
+            $c.UseVisualStyleBackColor = $false; $c.BackColor = $(if ($dark) { $T.Page } else { $white })
         } elseif ($c -is [System.Windows.Forms.TextBoxBase] -or $c -is [System.Windows.Forms.ListBox] -or $c -is [System.Windows.Forms.ListView] -or $c -is [System.Windows.Forms.TreeView]) {
             if ($c.BorderStyle -eq 'Fixed3D') { $c.BorderStyle = 'FixedSingle' }
+            if ($dark) {
+                $c.BackColor = $T.Surface
+                if (-not (Test-ExplicitColor $c 'ForeColor') -or @($darkTexts | Where-Object { $_.ToArgb() -eq $c.ForeColor.ToArgb() }).Count) { $c.ForeColor = $T.Text }
+            }
+            if ($dark -and $c -is [System.Windows.Forms.ListView] -and $c.View -eq 'Details' -and -not $c.OwnerDraw) {
+                $c.OwnerDraw = $true
+                $c.Add_DrawColumnHeader($script:LvHeaderPaint)
+                $c.Add_DrawItem($script:LvDefaultDraw)
+                $c.Add_DrawSubItem($script:LvDefaultDraw)
+            }
+        } elseif ($c -is [System.Windows.Forms.ComboBox] -or $c -is [System.Windows.Forms.UpDownBase]) {
+            if ($dark) {
+                $c.BackColor = $T.Surface; $c.ForeColor = $T.Text
+                if ($c -is [System.Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat' }
+            }
+        } elseif ($c -is [System.Windows.Forms.LinkLabel]) {
+            if ($dark) { $c.LinkColor = $T.Accent2Text; $c.ActiveLinkColor = $T.Accent2; $c.VisitedLinkColor = $T.Accent2Text }
+        } elseif ($c -is [System.Windows.Forms.ToolStrip]) {
+            $c.ForeColor = $T.Text
+            foreach ($it in $c.Items) { if ($it.ForeColor -eq [System.Drawing.SystemColors]::ControlText -or $it.ForeColor -eq [System.Drawing.SystemColors]::ControlDarkDark) { $it.ForeColor = $T.Text } }
         } elseif ($c -is [System.Windows.Forms.Panel] -and $c.BorderStyle -eq 'Fixed3D') {
             $c.BorderStyle = 'FixedSingle'
         }
@@ -7962,6 +8167,48 @@ function New-NavSidebar($Ui, $Tabs, [int]$Height) {
     $nav.Controls.Add($ver)
     $Tabs.Add_SelectedIndexChanged({ Update-NavSelection })
     return $nav
+}
+
+# Segmented header for a tab control whose own tab row is hidden (used for the profile editor's pages)
+function New-SegmentBar($Ui, $Tabs, [int]$X, [int]$Y, [int]$W) {
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Location = UiPt $X $Y; $bar.Size = UiSz $W 30; $bar.Anchor = 'Top,Left,Right'
+    $line = New-Object System.Windows.Forms.Panel
+    $line.Location = UiPt 0 29; $line.Size = UiSz $W 1; $line.Anchor = 'Top,Left,Right'; $line.BackColor = $script:Theme.Border
+    $bar.Controls.Add($line)
+    $Ui.SegItems = @{}
+    $x = 0
+    foreach ($pg in $Tabs.TabPages) {
+        $w = [System.Windows.Forms.TextRenderer]::MeasureText($pg.Text, $Ui.FontBold).Width + 28
+        $lbl = New-UiLabel $pg.Text $x 0 $w 27
+        $lbl.TextAlign = 'MiddleCenter'; $lbl.Cursor = [System.Windows.Forms.Cursors]::Hand; $lbl.Tag = $pg.Name
+        $und = New-Object System.Windows.Forms.Panel
+        $und.Location = UiPt ($x + 8) 27; $und.Size = UiSz ($w - 16) 3; $und.Tag = $pg.Name
+        $lbl.Add_Click({ param($s, $e) $t = $script:UI.ProfileTabs; if ($t.Enabled) { $p = $t.TabPages[[string]$s.Tag]; if ($p) { $t.SelectedTab = $p } } })
+        $lbl.Add_MouseEnter({ param($s, $e) if ($script:UI.ProfileTabs.SelectedTab.Name -ne [string]$s.Tag -and $script:UI.ProfileTabs.Enabled) { $s.ForeColor = $script:Theme.Text } })
+        $lbl.Add_MouseLeave({ param($s, $e) Update-SegmentBar })
+        if ($script:UiTabTips -and $script:UiTabTips.ContainsKey($pg.Name)) { $Ui.Tip.SetToolTip($lbl, $script:UiTabTips[$pg.Name]) }
+        $bar.Controls.Add($lbl); $bar.Controls.Add($und); $und.BringToFront()
+        $Ui.SegItems[$pg.Name] = @{ Label = $lbl; Under = $und }
+        $x += $w + 4
+    }
+    $Tabs.Add_SelectedIndexChanged({ Update-SegmentBar })
+    $Tabs.Add_EnabledChanged({ Update-SegmentBar })
+    return $bar
+}
+
+function Update-SegmentBar {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.SegItems) { return }
+    $t = $ui.ProfileTabs
+    $cur = if ($t.SelectedTab) { $t.SelectedTab.Name } else { '' }
+    foreach ($k in $ui.SegItems.Keys) {
+        $it = $ui.SegItems[$k]; $sel = ($k -eq $cur)
+        $it.Label.Font = if ($sel) { $ui.FontBold } else { $ui.Font }
+        $it.Label.ForeColor = if (-not $t.Enabled) { $script:Theme.Border } elseif ($sel) { $script:Theme.Accent2Text } else { $script:Theme.Muted }
+        $pageBg = if ($script:IsDark) { $script:Theme.Page } else { [System.Drawing.Color]::White }
+        $it.Under.BackColor = if ($sel -and $t.Enabled) { $script:Theme.Accent2 } else { $pageBg }
+    }
 }
 
 function Update-NavSelection {
@@ -9107,7 +9354,7 @@ function Show-DiagnosisWindow([string]$Title, [string]$Text) {
     $f.MinimizeBox = $false; $f.ShowInTaskbar = $false
     $tb = New-Object System.Windows.Forms.TextBox
     $tb.Multiline = $true; $tb.ReadOnly = $true; $tb.ScrollBars = 'Both'; $tb.WordWrap = $true
-    $tb.Font = New-Object System.Drawing.Font('Consolas', 9); $tb.BackColor = [System.Drawing.Color]::White
+    $tb.Font = New-Object System.Drawing.Font('Consolas', 9); $tb.BackColor = $script:Theme.Surface; $tb.ForeColor = $script:Theme.Text
     $tb.Location = UiPt 12 12; $tb.Size = UiSz 820 450; $tb.Anchor = 'Top,Bottom,Left,Right'; $tb.Text = $Text
     $copy = New-UiButton 'Copy report' 616 472 110 30 'Bottom,Right'
     $copy.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($this.FindForm().Controls[0].Text) })
@@ -9554,7 +9801,7 @@ function New-PathGroup([string]$Title, [string]$Hint, [string]$Which) {
 # ---------- Dashboard tab ----------
 function New-DashCard([System.Windows.Forms.Control]$Parent, [string]$Title, [int]$X, [int]$Y, [int]$W, [int]$H) {
     $p = New-Object System.Windows.Forms.Panel
-    $p.Location = UiPt $X $Y; $p.Size = UiSz $W $H; $p.BackColor = [System.Drawing.Color]::White
+    $p.Location = UiPt $X $Y; $p.Size = UiSz $W $H; $p.BackColor = $script:Theme.Surface
     $p.Add_Paint({ param($s, $e) $pen = New-Object System.Drawing.Pen($script:Theme.Border); $e.Graphics.DrawRectangle($pen, 0, 0, ($s.Width - 1), ($s.Height - 1)); $pen.Dispose() })
     $bar = New-Object System.Windows.Forms.Panel
     $bar.Location = UiPt 0 0; $bar.Size = UiSz 4 $H; $bar.BackColor = $script:Theme.Muted
@@ -9573,7 +9820,7 @@ function Set-DashCard($Card, [string]$Value, [string]$Sub, [System.Drawing.Color
     if ($Card.Value.Text -ne $Value) { $Card.Value.Text = $Value }
     if ($Card.Sub.Text -ne $Sub) { $Card.Sub.Text = $Sub }
     $Card.Bar.BackColor = $Color
-    $Card.Value.ForeColor = if ($Color -eq $script:Theme.Muted) { [System.Drawing.Color]::FromArgb(25, 30, 40) } else { $Color }
+    $Card.Value.ForeColor = if ($Color -eq $script:Theme.Muted) { $script:Theme.Text } else { $Color }
 }
 
 # Names of every running process (lower case), for "trigger running" checks
@@ -9783,9 +10030,10 @@ function Update-AllOnButton {
     if ($script:AllOnTest) {
         $ui.BtnJoyAllOn.Text = 'Restore profile state'
         $ui.BtnJoyAllOn.FlatStyle = 'Flat'; $ui.BtnJoyAllOn.BackColor = $script:Theme.Warn; $ui.BtnJoyAllOn.ForeColor = [System.Drawing.Color]::White
+        $ui.BtnJoyAllOn.FlatAppearance.MouseOverBackColor = $script:Theme.Warn; $ui.BtnJoyAllOn.FlatAppearance.BorderSize = 0
     } else {
         $ui.BtnJoyAllOn.Text = 'Enable all controllers'
-        $ui.BtnJoyAllOn.FlatStyle = 'Standard'; $ui.BtnJoyAllOn.BackColor = [System.Drawing.SystemColors]::Control; $ui.BtnJoyAllOn.ForeColor = [System.Drawing.SystemColors]::ControlText
+        Set-SecondaryButton $ui.BtnJoyAllOn
     }
 }
 
@@ -9840,10 +10088,10 @@ function Update-JoyActivateButton($Prof) {
     if (-not $ui.JoyAll.Checked -or -not $ui.JoyRunning -or -not $Prof) { $b.Visible = $false; return }
     if ($script:ManualOverrideName -eq $Prof.Name) {
         $b.Text = "Release '$($Prof.Name)'"; $b.Tag = 'release'; $b.Visible = $true
-        $b.BackColor = [System.Drawing.SystemColors]::Control; $b.ForeColor = [System.Drawing.SystemColors]::ControlText; $b.FlatStyle = 'Standard'
+        Set-SecondaryButton $b
     } elseif ($script:ActiveProfileName -ne $Prof.Name) {
         $b.Text = "Activate '$($Prof.Name)'"; $b.Tag = 'activate'; $b.Visible = $true
-        $b.FlatStyle = 'Flat'; $b.BackColor = $script:Theme.Accent; $b.ForeColor = [System.Drawing.Color]::White
+        Set-PrimaryButton $b
     } else {
         $b.Visible = $false   # already active automatically (a trigger program is running)
     }
@@ -10156,6 +10404,7 @@ $script:UiTipText = [ordered]@{
     MirMainList     = 'Tick output devices that should also play whatever the default output plays. Used when no profile sets its own mirror list. The default output itself is skipped automatically.'
     MirMainDelay    = 'Extra delay for the selected mirror device, to line it up with another device (for example when one has its own processing delay).'
     MirBuffer       = 'How much audio is queued for each mirror device. Lower = less delay but more risk of crackles on a busy PC. 15 ms suits most systems.'
+    BtnTheme        = 'Switches between light and dark mode. (Settings also has Match Windows.)'
     BtnMirSave      = 'Saves the main mirror list, buffer and pause setting, and starts or updates mirroring.'
     MirPauseChk     = 'While mirroring is running its audio streams stop Windows from sleeping. With this on, after the set time with no sound every stream is closed so the PC can sleep normally; the first sound brings mirroring back within about a tenth of a second. The display timeout is never affected either way.'
     MirPauseSec     = 'How many seconds of silence before mirroring pauses. Applies to every profile.'
@@ -10212,6 +10461,7 @@ function Set-UiTips {
 }
 
 function Initialize-ManagerWindow {
+    try { if ('JoystickView' -as [type]) { [JoystickView]::SetDark($script:IsDark) } } catch { }
     $ui = @{}
     $script:UI = $ui
     $ui.Tip = New-Object System.Windows.Forms.ToolTip
@@ -10254,8 +10504,8 @@ function Initialize-ManagerWindow {
     $title.Font = $ui.FontTitle; $title.ForeColor = [System.Drawing.Color]::White; $title.BackColor = [System.Drawing.Color]::Transparent
     $sub = New-UiLabel "Your rig, set up for every game  |  controllers, audio, mic and performance" 68 40 520 18
     $sub.ForeColor = $script:Theme.HeaderSub; $sub.BackColor = [System.Drawing.Color]::Transparent
-    $ui.ProfilePill = New-UiLabel 'IDLE' 506 20 220 28 'Top,Right'
-    $ui.MicPill = New-UiLabel 'MIC HOTKEYS OFF' 734 20 150 28 'Top,Right'
+    $ui.ProfilePill = New-UiLabel 'IDLE' 462 20 220 28 'Top,Right'
+    $ui.MicPill = New-UiLabel 'MIC HOTKEYS OFF' 690 20 150 28 'Top,Right'
     foreach ($pill in @($ui.ProfilePill, $ui.MicPill)) {
         $pill.TextAlign = 'MiddleCenter'; $pill.ForeColor = [System.Drawing.Color]::White; $pill.Font = $ui.FontBold
         $pill.BackColor = [System.Drawing.Color]::Transparent; $pill.Tag = $script:Theme.Muted
@@ -10265,15 +10515,21 @@ function Initialize-ManagerWindow {
     }
     $ui.BtnPause = New-UiButton 'Pause poller' 892 19 112 30 'Top,Right'
     $ui.BtnSettings = New-UiButton 'Settings' 1012 19 92 30 'Top,Right'
-    foreach ($hb in @($ui.BtnPause, $ui.BtnSettings)) {
+    $ui.BtnTheme = New-UiButton '' 850 19 36 30 'Top,Right'
+    $mdl = $false
+    try { $mdl = @((New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }) -contains 'Segoe MDL2 Assets' } catch { }
+    if ($mdl) { $ui.BtnTheme.Text = if ($script:IsDark) { [string][char]0xE706 } else { [string][char]0xE708 } }   # sun / moon
+    else { $ui.BtnTheme.Text = if ($script:IsDark) { 'L' } else { 'D' } }
+    foreach ($hb in @($ui.BtnPause, $ui.BtnSettings, $ui.BtnTheme)) {
         $hb.FlatStyle = 'Flat'; $hb.UseVisualStyleBackColor = $false
-        $hb.ForeColor = $script:Theme.AccentDown; $hb.BackColor = [System.Drawing.Color]::White
+        $hb.ForeColor = $script:Theme.HeaderBtnText; $hb.BackColor = $script:Theme.HeaderBtn
         $hb.FlatAppearance.BorderSize = 0
-        $hb.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(232, 242, 255)
-        $hb.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(214, 230, 252)
+        $hb.FlatAppearance.MouseOverBackColor = $script:Theme.HeaderBtnHover
+        $hb.FlatAppearance.MouseDownBackColor = $script:Theme.HeaderBtnHover
         $hb.Font = $ui.FontBold; $hb.Cursor = [System.Windows.Forms.Cursors]::Hand
     }
-    $hdr.Controls.AddRange(@($logo, $title, $sub, $ui.ProfilePill, $ui.MicPill, $ui.BtnPause, $ui.BtnSettings))
+    if ($mdl) { $ui.BtnTheme.Font = New-Object System.Drawing.Font('Segoe MDL2 Assets', 11) }
+    $hdr.Controls.AddRange(@($logo, $title, $sub, $ui.ProfilePill, $ui.MicPill, $ui.BtnTheme, $ui.BtnPause, $ui.BtnSettings))
     $hdr.Dock = 'Top'   # docked only after its children are placed, so their anchors measure from the real width
 
     # ----- Status bar -----
@@ -10306,7 +10562,7 @@ function Initialize-ManagerWindow {
     foreach ($pg in @($pgDash, $pgProf, $pgDev, $pgTest, $pgIds, $pgUsb, $pgAud, $pgMic, $pgTw, $pgLog)) { $pg.UseVisualStyleBackColor = $true; [void]$tabs.TabPages.Add($pg) }
 
     $tabHost = New-Object System.Windows.Forms.Panel
-    $tabHost.BackColor = [System.Drawing.Color]::White
+    $tabHost.BackColor = $script:Theme.Page
     $tabHost.Controls.Add($tabs)
     $tabHost.Add_Resize({
         param($s, $e)
@@ -10384,13 +10640,20 @@ function Initialize-ManagerWindow {
     $ui.ProfileSub.ForeColor = $script:Theme.Muted
     $pt = New-Object System.Windows.Forms.TabControl
     $ui.ProfileTabs = $pt
-    $pt.Location = UiPt 290 64; $pt.Size = UiSz 802 544; $pt.Anchor = 'Top,Bottom,Left,Right'
+    $pt.Appearance = 'FlatButtons'; $pt.ItemSize = UiSz 0 1; $pt.SizeMode = 'Fixed'
     $pc  = New-Object System.Windows.Forms.TabPage('Controllers');      $pc.Name = 'Controllers'
     $pa  = New-Object System.Windows.Forms.TabPage('Triggers & Apps');  $pa.Name = 'Apps'
     $pau = New-Object System.Windows.Forms.TabPage('Audio & Mic');      $pau.Name = 'AudioMic'
     $pp  = New-Object System.Windows.Forms.TabPage('Performance');      $pp.Name = 'Perf'
     foreach ($pg in @($pc, $pa, $pau, $pp)) { $pg.UseVisualStyleBackColor = $true; [void]$pt.TabPages.Add($pg) }
-    $cProf.Controls.AddRange(@($ui.ProfileTitle, $ui.ProfileSub, $pt))
+    # Page row replaced by a segmented bar; the tab control sits in a host that trims its border
+    $ptHost = New-Object System.Windows.Forms.Panel
+    $ptHost.Location = UiPt 290 92; $ptHost.Size = UiSz 802 516; $ptHost.Anchor = 'Top,Bottom,Left,Right'
+    $ptHost.Controls.Add($pt)
+    $pt.Bounds = New-Object System.Drawing.Rectangle(-4, -6, 810, 526)
+    $ptHost.Add_Resize({ param($s, $e) try { $script:UI.ProfileTabs.Bounds = New-Object System.Drawing.Rectangle(-4, -6, ($s.ClientSize.Width + 8), ($s.ClientSize.Height + 10)) } catch { } })
+    $segBar = New-SegmentBar $ui $pt 290 60 802
+    $cProf.Controls.AddRange(@($ui.ProfileTitle, $ui.ProfileSub, $segBar, $ptHost))
     $PW = 794; $PH = 516
     $cPc = New-UiCanvas $PW $PH; $cPau = New-UiCanvas $PW $PH; $cPp = New-UiCanvas $PW $PH
 
@@ -10531,7 +10794,7 @@ function Initialize-ManagerWindow {
     $evW = 340
     $ui.JoyPanel = New-Object System.Windows.Forms.Panel
     $ui.JoyPanel.Location = UiPt 12 102; $ui.JoyPanel.Size = UiSz ($W - 36 - $evW) ($H - 114); $ui.JoyPanel.Anchor = 'Top,Bottom,Left,Right'
-    $ui.JoyPanel.AutoScroll = $true; $ui.JoyPanel.BorderStyle = 'FixedSingle'; $ui.JoyPanel.BackColor = [System.Drawing.Color]::White
+    $ui.JoyPanel.AutoScroll = $true; $ui.JoyPanel.BorderStyle = 'FixedSingle'; $ui.JoyPanel.BackColor = $script:Theme.Surface
     $lje = New-UiLabel 'Input events (newest first)' ($W - 12 - $evW) 102 $evW 20 'Top,Right'
     $lje.Font = $ui.FontBold
     $ui.JoyEvents = New-Object System.Windows.Forms.ListBox
@@ -10615,7 +10878,7 @@ function Initialize-ManagerWindow {
     $ui.TweakList = New-UiListView 12 52 ($W - 24) ($H - 150) @('Tweak (ticked = on)', 360, 'Category', 90, 'Status', 110, 'Takes effect', 130, 'Backup saved', 100) $true
     $ui.TweakList.MultiSelect = $false
     $ui.TweakDesc = New-UiLabel 'Select a tweak to see what it does.' 12 ($H - 92) ($W - 24) 44 'Bottom,Left,Right'
-    $ui.TweakDesc.BorderStyle = 'FixedSingle'; $ui.TweakDesc.Padding = New-Object System.Windows.Forms.Padding(6); $ui.TweakDesc.BackColor = [System.Drawing.Color]::White
+    $ui.TweakDesc.BorderStyle = 'FixedSingle'; $ui.TweakDesc.Padding = New-Object System.Windows.Forms.Padding(6); $ui.TweakDesc.BackColor = $script:Theme.Surface
     $ui.BtnTweakRefresh = New-UiButton 'Refresh status' 12 ($H - 40) 130 30 'Bottom,Left' $true
     $ui.BtnTweakRevert = New-UiButton 'Undo all tweaks made here' 150 ($H - 40) 190 30 'Bottom,Left'
     $ui.BtnRestorePoint = New-UiButton 'Create restore point' 348 ($H - 40) 170 30 'Bottom,Left'
@@ -10699,7 +10962,7 @@ function Initialize-ManagerWindow {
     $ui.UsbSummary = New-Object System.Windows.Forms.TextBox
     $ui.UsbSummary.Multiline = $true; $ui.UsbSummary.ReadOnly = $true; $ui.UsbSummary.ScrollBars = 'Vertical'; $ui.UsbSummary.WordWrap = $true
     $ui.UsbSummary.Location = UiPt 12 ($H - 118); $ui.UsbSummary.Size = UiSz ($W - 24) 106; $ui.UsbSummary.Anchor = 'Bottom,Left,Right'
-    $ui.UsbSummary.Font = New-Object System.Drawing.Font('Consolas', 9); $ui.UsbSummary.BackColor = [System.Drawing.Color]::White
+    $ui.UsbSummary.Font = New-Object System.Drawing.Font('Consolas', 9); $ui.UsbSummary.BackColor = $script:Theme.Surface
     $cUsb.Controls.AddRange(@($uh, $ui.BtnUsbRefresh, $ui.UsbOnlyGames, $ui.UsbDetails, $ui.BtnUsbExpand, $ui.BtnUsbCollapse, $ui.BtnUsbCopy, $ui.UsbTree, $lus, $ui.UsbSummary))
 
     # Dock every canvas into its page now that all controls are placed
@@ -10711,8 +10974,46 @@ function Initialize-ManagerWindow {
     Register-ManagerEvents
     Set-ModernStyle $f
     Update-NavSelection
+    Update-SegmentBar
     $ui.Ready = $true
     Write-Log 'Manager window created.' 'Debug'
+}
+
+# Applies a theme: saves it, swaps the palette and rebuilds the manager window in place (same page, size and position)
+function Invoke-ThemeChange([string]$Mode) {
+    $script:AppSettings.Theme = $Mode
+    try { Save-Config } catch { }
+    Set-ThemeMode $Mode
+    Write-Log "Theme set to $Mode$(if ($Mode -eq 'System') { " ($(if ($script:IsDark) { 'dark' } else { 'light' }))" })."
+    # Rebuild after the current click handler has returned (a control can't dispose its own window mid-event)
+    $t = New-Object System.Windows.Forms.Timer
+    $t.Interval = 60
+    $t.Add_Tick({ param($s, $e) $s.Stop(); $s.Dispose(); try { Rebuild-ManagerWindow } catch { Write-Log "Theme rebuild error: $($_.Exception.Message)" } })
+    $t.Start()
+}
+
+function Rebuild-ManagerWindow {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.Form -or $ui.Form.IsDisposed) { return }
+    $old = $ui.Form
+    $visible = $old.Visible
+    $tab = if ($ui.Tabs -and $ui.Tabs.SelectedTab) { $ui.Tabs.SelectedTab.Name } else { '' }
+    $state = $old.WindowState
+    $bounds = if ($state -eq 'Normal') { $old.Bounds } else { $old.RestoreBounds }
+    try { Confirm-ControllerChanges } catch { }
+    try { Stop-JoyTest } catch { }
+    foreach ($tm in @($ui.DashTimer, $ui.JoyTimer, $ui.LogTimer)) { if ($tm) { try { $tm.Stop(); $tm.Dispose() } catch { } } }
+    $ui.Ready = $false
+    try { $script:Exiting = $true; $old.Hide(); $old.Dispose() } catch { } finally { $script:Exiting = $false }
+    $script:UI = $null
+    if ($visible) {
+        Show-Manager $tab
+        try {
+            $f = $script:UI.Form
+            $f.StartPosition = 'Manual'; $f.Bounds = $bounds
+            if ($state -eq 'Maximized') { $f.WindowState = 'Maximized' }
+        } catch { }
+    }
 }
 
 function Show-Manager([string]$Tab = '') {
@@ -11011,6 +11312,7 @@ function Register-ManagerEvents {
         Rebuild-ContextMenu
     })
     $ui.BtnSettings.Add_Click({ try { Show-SettingsDialog } catch { Write-Log "Settings error: $($_.Exception.Message)" } })
+    $ui.BtnTheme.Add_Click({ Invoke-ThemeChange $(if ($script:IsDark) { 'Light' } else { 'Dark' }) })
 
     $ui.Tabs.Add_SelectedIndexChanged({
         $name = $script:UI.Tabs.SelectedTab.Name
@@ -11049,14 +11351,14 @@ function Register-ManagerEvents {
             $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
             $b = $e.Bounds
             $sel = (($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0)
-            $bg = if ($sel) { $script:Theme.AccentBg } else { [System.Drawing.Color]::White }
+            $bg = if ($sel) { $script:Theme.AccentBg } else { $script:Theme.Surface }
             $br = New-Object System.Drawing.SolidBrush($bg); $g.FillRectangle($br, $b); $br.Dispose()
             if ($sel) { $br = New-Object System.Drawing.SolidBrush($script:Theme.Accent); $g.FillRectangle($br, $b.X, $b.Y, 4, $b.Height); $br.Dispose() }
-            $dot = if ($script:ManualOverrideName -eq $p.Name) { $script:Theme.Accent } elseif ($script:ActiveProfileName -eq $p.Name) { $script:Theme.Ok } else { [System.Drawing.Color]::FromArgb(205, 209, 215) }
+            $dot = if ($script:ManualOverrideName -eq $p.Name) { $script:Theme.Accent } elseif ($script:ActiveProfileName -eq $p.Name) { $script:Theme.Ok } else { $script:Theme.Border }
             $br = New-Object System.Drawing.SolidBrush($dot); $g.FillEllipse($br, ($b.X + 12), ($b.Y + 16), 10, 10); $br.Dispose()
-            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$p.Name, $script:UI.FontBold, (UiPt ($b.X + 30) ($b.Y + 4)), [System.Drawing.Color]::FromArgb(25, 30, 40))
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$p.Name, $script:UI.FontBold, (UiPt ($b.X + 30) ($b.Y + 4)), $script:Theme.Text)
             [System.Windows.Forms.TextRenderer]::DrawText($g, (Get-ProfileSubtitle $p), $script:UI.FontSmall, (UiPt ($b.X + 30) ($b.Y + 24)), $script:Theme.Muted)
-            $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(236, 238, 241))
+            $pen = New-Object System.Drawing.Pen($script:Theme.Border)
             $g.DrawLine($pen, $b.X, ($b.Bottom - 1), $b.Right, ($b.Bottom - 1)); $pen.Dispose()
         } catch { }
     })
