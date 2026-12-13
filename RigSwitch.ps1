@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.8.1'
+$script:AppVersion  = '8.8.2'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -3682,7 +3682,8 @@ $script:AppSettings = [pscustomobject]@{
     MirrorPauseSec    = 30
     Theme             = 'Light'   # Light, Dark or System (follow Windows)
     HiddenDevices     = @()       # instance IDs kept out of the profile controller lists
-    DefaultDisplayLayout = ''     # display layout used when no profile is active ('' = don't change)   # close mirror streams after this much silence so the PC can sleep (0 = never)
+    DefaultDisplayLayout = ''     # display layout used when no profile is active ('' = don't change)
+    DisplayRevertSec  = 15        # seconds to confirm a manual display change before it goes back (5-600)   # close mirror streams after this much silence so the PC can sleep (0 = never)
     AutoFixInterfaces = $true
     CacheCompiledHelpers = $true
     SafetyCheck15s    = $true
@@ -3884,6 +3885,7 @@ function Load-Config {
                 if ($null -ne $raw.Settings.AutoCheckUpdates) { $script:AppSettings.AutoCheckUpdates = [bool]$raw.Settings.AutoCheckUpdates }
                 if ($null -ne $raw.Settings.AutoUpdate) { $script:AppSettings.AutoUpdate = [bool]$raw.Settings.AutoUpdate }
                 if ($null -ne $raw.Settings.ShowNotifications) { $script:AppSettings.ShowNotifications = [bool]$raw.Settings.ShowNotifications }
+                if ($null -ne $raw.Settings.DisplayRevertSec) { $script:AppSettings.DisplayRevertSec = [Math]::Max(5, [Math]::Min(600, [int]$raw.Settings.DisplayRevertSec)) }
                 if ($raw.Settings.DefaultDisplayLayout) { $script:AppSettings.DefaultDisplayLayout = [string]$raw.Settings.DefaultDisplayLayout }
                 if ($raw.Settings.HiddenDevices) { $script:AppSettings.HiddenDevices = @($raw.Settings.HiddenDevices | Where-Object { $_ } | ForEach-Object { [string]$_ }) }
                 if ($raw.Settings.Theme -in @('Light', 'Dark', 'System')) { $script:AppSettings.Theme = [string]$raw.Settings.Theme }
@@ -7026,7 +7028,13 @@ function Set-DisplayForProfile($ProfileObj) {
     [void](Invoke-DisplayLayout $l)
 }
 
-# After a manual change: keep it, or go back automatically after 15 s (in case the screen went black)
+# After a manual change: keep it, or go back automatically after the revert time (in case the screen went black
+# or the monitors you need are at another desk or rig)
+function Format-Countdown([int]$Sec) {
+    if ($Sec -lt 60) { return "$Sec s" }
+    return ('{0}:{1:00}' -f [Math]::Floor($Sec / 60), ($Sec % 60))
+}
+
 function Confirm-DisplayChange([string]$Previous, [string]$What) {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = "$($script:AppName) - Keep display settings?"; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
@@ -7035,15 +7043,15 @@ function Confirm-DisplayChange([string]$Previous, [string]$What) {
     $keep = New-Object System.Windows.Forms.Button; $keep.Text = 'Keep'; $keep.DialogResult = 'OK'; $keep.Location = New-Object System.Drawing.Point(222, 86); $keep.Size = New-Object System.Drawing.Size(90, 30)
     $rev = New-Object System.Windows.Forms.Button; $rev.Text = 'Revert'; $rev.DialogResult = 'Cancel'; $rev.Location = New-Object System.Drawing.Point(318, 86); $rev.Size = New-Object System.Drawing.Size(90, 30)
     $f.Controls.AddRange(@($lbl, $keep, $rev)); $f.AcceptButton = $keep; $f.CancelButton = $rev
-    $script:DispCountdown = 15
-    $lbl.Text = "$What`nKeep these display settings? Going back in $($script:DispCountdown) s."
+    $script:DispCountdown = [Math]::Max(5, [int]$script:AppSettings.DisplayRevertSec)
+    $lbl.Text = "$What`nKeep these display settings? Going back in $(Format-Countdown $script:DispCountdown)."
     $t = New-Object System.Windows.Forms.Timer; $t.Interval = 1000
     $script:DispConfirm = @{ Form = $f; Label = $lbl; What = $What }
     $t.Add_Tick({
         $script:DispCountdown--
         $c = $script:DispConfirm
         if ($script:DispCountdown -le 0) { $c.Form.DialogResult = 'Cancel'; $c.Form.Close() }
-        else { $c.Label.Text = "$($c.What)`nKeep these display settings? Going back in $($script:DispCountdown) s." }
+        else { $c.Label.Text = "$($c.What)`nKeep these display settings? Going back in $(Format-Countdown $script:DispCountdown)." }
     })
     try { Set-ModernStyle $f } catch { }
     $t.Start()
@@ -7108,7 +7116,7 @@ function Fill-DisplayPage {
             if ($keep -and $m.Key -eq $keep) { $it.Selected = $true }
         }
     } finally { $lv.EndUpdate() }
-    $ui.DispNote.Text = "$(@($mons | Where-Object { $_.Active }).Count) of $($mons.Count) connected monitor(s) on. Every change asks you to keep it and goes back by itself after 15 s if you can't see the screen."
+    $ui.DispNote.Text = "$(@($mons | Where-Object { $_.Active }).Count) of $($mons.Count) connected monitor(s) on. Every change asks you to keep it and goes back by itself after $(Format-Countdown ([int]$script:AppSettings.DisplayRevertSec)) if you can't see the screen."
     Update-DisplayButtons
     Fill-DisplayLayouts
 }
@@ -8762,6 +8770,22 @@ function Fill-DisplayTrayMenu($Parent) {
     [void]$Parent.DropDownItems.Add($miDef)
     [void]$Parent.DropDownItems.Add('-')
 
+    # Time to confirm a change before it's undone (longer when the other screens are at another rig)
+    $cur = [int]$script:AppSettings.DisplayRevertSec
+    $miRev = New-Object System.Windows.Forms.ToolStripMenuItem("Undo a change after: $(Format-Countdown $cur)")
+    foreach ($sec in @(15, 30, 60, 120, 300)) {
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem((Format-Countdown $sec))
+        $mi.Checked = ($cur -eq $sec)
+        $mi.Tag = $sec
+        $mi.Add_Click({
+            param($s, $e)
+            $script:AppSettings.DisplayRevertSec = [int]$s.Tag
+            Save-Config
+            if ($script:UI -and $script:UI.Ready -and $script:UI.DispRevert) { $script:UI.DispRevert.Value = [int]$s.Tag }
+        })
+        [void]$miRev.DropDownItems.Add($mi)
+    }
+    [void]$Parent.DropDownItems.Add($miRev)
     $miSave = New-Object System.Windows.Forms.ToolStripMenuItem('Save current layout as...')
     $miSave.Add_Click({
         $name = ([string][Microsoft.VisualBasic.Interaction]::InputBox('Name for this display layout (e.g. Desk, Racing rig, VR):', $script:AppName, '')).Trim()
@@ -12108,7 +12132,8 @@ $script:UiTipText = [ordered]@{
     PerfWinKey      = 'Swallows the left and right Windows keys while the profile is active.'
     PerfPointer     = 'Pointer speed while this profile is active; put back when it ends.'
     BtnDispSave     = 'Saves the monitors exactly as they are now (on/off, primary, positions, resolution, refresh rate) under a name, for profiles to use.'
-    BtnDispApply    = 'Switches the monitors to the selected layout. You get 15 seconds to keep it, otherwise it goes back.'
+    BtnDispApply    = 'Switches the monitors to the selected layout. You get the revert time (bottom right of the monitor list) to keep it, otherwise it goes back.'
+    DispRevert      = 'How long you have to click Keep after a manual display change before it goes back by itself. Raise it if you need time to walk to another desk or rig to check the screens (profile switches never ask).'
     DispDefault     = 'The layout used when no profile is active (e.g. your desk monitors), and after a profile ends.'
     BtnDispOff      = 'Turns the selected monitor off (removes it from the desktop; most monitors then go to standby).'
     BtnMirSave      = 'Saves the main mirror list, buffer and pause setting, and starts or updates mirroring.'
@@ -12541,7 +12566,13 @@ function Initialize-ManagerWindow {
     $ui.BtnDispMode = New-UiButton 'Set resolution / refresh' 586 252 180 30
     $ui.BtnDispRefresh = New-UiButton 'Refresh' 772 252 90 30
     $ui.BtnDispWin = New-UiButton 'Windows display settings' ($W - 212) 252 200 30 'Top,Right'
-    $ui.DispNote = New-UiLabel '' 12 288 ($W - 24) 20 'Top,Left,Right'
+    $ui.DispNote = New-UiLabel '' 12 288 ($W - 330) 20 'Top,Left,Right'
+    $ldr = New-UiLabel 'Undo a change after (s):' ($W - 306) 288 170 20 'Top,Right'
+    $ldr.TextAlign = 'MiddleRight'
+    $ui.DispRevert = New-Object System.Windows.Forms.NumericUpDown
+    $ui.DispRevert.Minimum = 5; $ui.DispRevert.Maximum = 600; $ui.DispRevert.Increment = 5
+    $ui.DispRevert.Location = UiPt ($W - 130) 285; $ui.DispRevert.Size = UiSz 70 24; $ui.DispRevert.Anchor = 'Top,Right'
+    $ui.DispRevert.Value = [Math]::Max(5, [Math]::Min(600, [int]$script:AppSettings.DisplayRevertSec))
     $ui.DispNote.ForeColor = $script:Theme.Muted
     $gbL = New-Object System.Windows.Forms.GroupBox
     $gbL.Text = 'Saved layouts (which monitors are on, primary, positions, resolution and refresh rate)'
@@ -12558,7 +12589,7 @@ function Initialize-ManagerWindow {
     $ld2 = New-UiLabel 'Set your monitors up the way you want (here or in Windows), then save the layout. Each profile picks a layout on its Displays page.' 466 ($H - 322 - 46) ($W - 514) 36 'Bottom,Left,Right'
     $ld2.ForeColor = $script:Theme.Muted
     $gbL.Controls.AddRange(@($ui.DispLayouts, $ui.BtnDispSave, $ui.BtnDispApply, $ui.BtnDispUpdate, $ui.BtnDispRename, $ui.BtnDispDelete, $ld1, $ui.DispDefault, $ld2))
-    $cDisp.Controls.AddRange(@($ui.DispList, $ui.BtnDispOn, $ui.BtnDispOff, $ui.BtnDispPrimary, $ui.DispMode, $ui.BtnDispMode, $ui.BtnDispRefresh, $ui.BtnDispWin, $ui.DispNote, $gbL))
+    $cDisp.Controls.AddRange(@($ui.DispList, $ui.BtnDispOn, $ui.BtnDispOff, $ui.BtnDispPrimary, $ui.DispMode, $ui.BtnDispMode, $ui.BtnDispRefresh, $ui.BtnDispWin, $ui.DispNote, $ldr, $ui.DispRevert, $gbL))
 
     # ================= Keyboard & Mouse tab =================
     $gbK = New-Object System.Windows.Forms.GroupBox
@@ -13216,6 +13247,10 @@ function Register-ManagerEvents {
     # ----- Displays tab -----
     $ui.DispList.Add_SelectedIndexChanged({ Update-DisplayButtons })
     $ui.BtnDispRefresh.Add_Click({ Fill-DisplayPage })
+    $ui.DispRevert.Add_ValueChanged({
+        $script:AppSettings.DisplayRevertSec = [int]$script:UI.DispRevert.Value
+        Save-Config
+    })
     $ui.BtnDispWin.Add_Click({ try { Start-Process 'ms-settings:display' } catch { } })
     $ui.BtnDispOn.Add_Click({
         $m = Get-SelectedMonitor; if (-not $m) { return }
