@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.4.1'
+$script:AppVersion  = '8.4.2'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -8565,8 +8565,8 @@ function Update-RelatedInfo {
     $p = $ui.EditorProfile
     if (-not $p) { $ui.CtlRelatedInfo.Text = ''; return }
     $n = try { [int](Get-RelatedSummary $p @(Get-CheckedControllerOrder)) } catch { 0 }
-    $word = if ($n -eq 1) { 'extra device' } else { 'extra devices' }
-    $ui.CtlRelatedInfo.Text = if ($n -eq 0) { 'No extra devices found' } elseif ($ui.CtlRelated.Checked) { "$n $word included" } else { "$n $word available" }
+    $word = if ($n -eq 1) { 'extra interface' } else { 'extra interfaces' }
+    $ui.CtlRelatedInfo.Text = if ($n -eq 0) { 'No extra interfaces found' } elseif ($ui.CtlRelated.Checked) { "$n $word included" } else { "$n $word available" }
 }
 
 function Get-CheckedControllerOrder {
