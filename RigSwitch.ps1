@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.3.2'
+$script:AppVersion  = '8.4.0'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 # The old file name is tried if RigSwitch.ps1 isn't published yet.
@@ -3663,6 +3663,7 @@ function New-ProfileObject([string]$Name) {
         MirrorMode         = 'Main'   # Main = use the main mirror list, Off, Custom = MirrorTargets
         MirrorTargets      = @()
         EnforceDeviceOrder = $false   # re-enable the controllers one by one, in DeviceIds order
+        IncludeRelated     = $false   # also switch the controllers' extra interfaces (same VID/PID)
         DeviceOrderDelayMs = 750
         Perf               = (New-PerfSettings)
     }
@@ -3681,6 +3682,7 @@ function ConvertTo-ProfileObject($Raw) {
     if ($Raw.MirrorMode -in @('Main', 'Off', 'Custom')) { $o.MirrorMode = [string]$Raw.MirrorMode }
     $o.MirrorTargets   = @(ConvertTo-MirrorTargets $Raw.MirrorTargets)
     $o.EnforceDeviceOrder = [bool]$Raw.EnforceDeviceOrder
+    $o.IncludeRelated  = [bool]$Raw.IncludeRelated
     if ($null -ne $Raw.DeviceOrderDelayMs) { $o.DeviceOrderDelayMs = [Math]::Max(100, [Math]::Min(5000, [int]$Raw.DeviceOrderDelayMs)) }
     $o.Perf = ConvertTo-PerfSettings $Raw.Perf
     return $o
@@ -5055,6 +5057,59 @@ function Get-AllManagedDeviceIds {
         }
     }
     return @($allIds)
+}
+
+# ---------- Extra interfaces that follow their controller (per profile, opt-in) ----------
+# A controller often has other HID interfaces under the same VID/PID (a dash's lights, a stick's vendor channel).
+# Profiles with IncludeRelated switch those on and off together with their controllers.
+function Test-IsGameControllerPnp($Dev) {
+    if ($Dev.PSObject.Properties['IsGameController']) { return [bool]$Dev.IsGameController }   # device-scan entry
+    if ($Dev.PSObject.Properties['Kind'] -and $Dev.Kind -in @('Keyboard', 'Mouse')) { return $true }
+    return ($Dev.FriendlyName -like '*game controller*' -or (@($Dev.HardwareID) -match 'HID_DEVICE_SYSTEM_GAME').Count -gt 0)
+}
+
+# Profile name -> extra interface instance IDs, for every profile that has the option on.
+# One PnP query covers all profiles. $Pnp can be passed in to reuse a query.
+function Get-ProfileRelatedMap($Pnp = $null) {
+    $map = @{}
+    $want = @($script:Profiles | Where-Object { $_.IncludeRelated -and @($_.DeviceIds).Count })
+    if ($want.Count -eq 0) { return $map }
+    $managed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($id in (Get-AllManagedDeviceIds)) { [void]$managed.Add($id) }
+    if ($null -eq $Pnp) { $Pnp = @(Get-PnpDevice -PresentOnly -Class HIDClass -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HID\*' }) }
+    foreach ($p in $want) {
+        $ids = [System.Collections.Generic.List[string]]::new()
+        foreach ($cid in @($p.DeviceIds)) {
+            if ([string]$cid -notmatch 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') { continue }
+            $vp = $Matches[0].ToUpperInvariant()
+            foreach ($d in $Pnp) {
+                $iid = [string]$d.InstanceId
+                if (-not $iid.ToUpperInvariant().Contains($vp)) { continue }
+                if ($managed.Contains($iid) -or $ids.Contains($iid)) { continue }   # controllers themselves stay with their own profiles
+                if (Test-IsGameControllerPnp $d) { continue }                       # another joystick, not an extra interface
+                $ids.Add($iid)
+            }
+        }
+        $map[$p.Name] = @($ids)
+    }
+    return $map
+}
+
+# Display text for the profile editor: which extra interfaces this profile would switch
+function Get-RelatedSummary($ProfileObj, [string[]]$DeviceIds) {
+    $saved = $ProfileObj.IncludeRelated; $savedIds = $ProfileObj.DeviceIds
+    try {
+        $ProfileObj.IncludeRelated = $true; $ProfileObj.DeviceIds = @($DeviceIds)
+        $m = if ($null -ne $script:DeviceCache) { Get-ProfileRelatedMap @($script:DeviceCache | Where-Object { $_ -and $_.InstanceId -like 'HID\*' }) } else { Get-ProfileRelatedMap }
+        $ids = @($m[$ProfileObj.Name])
+    } finally { $ProfileObj.IncludeRelated = $saved; $ProfileObj.DeviceIds = $savedIds }
+    if ($ids.Count -eq 0) { return 'The ticked controllers have no extra interfaces.' }
+    $names = @(foreach ($id in $ids) {
+        $c = @($script:DeviceCache | Where-Object { $_ -and $_.InstanceId -eq $id } | Select-Object -First 1)
+        $n = if ($c.Count) { [string]$c[0].ActualProductName } else { ($id -split '\\')[1] }
+        if ($id -match '&(MI_[0-9A-F]{2})') { "$n ($($Matches[1]))" } else { $n }
+    })
+    return "Also switched: $($names -join ', ')"
 }
 
 function Set-DeviceStateById([string]$InstanceId, [bool]$Enable) {
@@ -7159,6 +7214,13 @@ function Apply-ProfileState([string]$TargetProfileName, [bool]$ForceReapply = $f
             Set-DeviceStateById -InstanceId $id -Enable $false
         }
     }
+    # Extra interfaces of controllers in profiles that include them: off unless the new profile includes them
+    $relMap = Get-ProfileRelatedMap
+    $relTarget = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if ($nextProfile -and $relMap.ContainsKey($nextProfile.Name)) { foreach ($id in @($relMap[$nextProfile.Name])) { [void]$relTarget.Add($id) } }
+    foreach ($k in $relMap.Keys) {
+        foreach ($id in @($relMap[$k])) { if (-not $relTarget.Contains($id)) { Set-DeviceStateById -InstanceId $id -Enable $false } }
+    }
     if ($nextProfile -and $nextProfile.EnforceDeviceOrder -and @($nextProfile.DeviceIds).Count -gt 1) {
         Invoke-DeviceOrder $nextProfile
     } else {
@@ -7166,6 +7228,7 @@ function Apply-ProfileState([string]$TargetProfileName, [bool]$ForceReapply = $f
             Set-DeviceStateById -InstanceId $id -Enable $true
         }
     }
+    foreach ($id in $relTarget) { Set-DeviceStateById -InstanceId $id -Enable $true }
 
     # Switch Windows default audio devices (profile devices, or the main default when no profile is active)
     Set-AudioForProfile $nextProfile
@@ -8418,7 +8481,13 @@ function Get-SelectedProfile {
 }
 
 function Get-DeviceUsers([string]$InstanceId) {
-    return @($script:Profiles | Where-Object { @($_.DeviceIds) -contains $InstanceId } | ForEach-Object { $_.Name }) -join ', '
+    $users = @($script:Profiles | Where-Object { @($_.DeviceIds) -contains $InstanceId } | ForEach-Object { $_.Name })
+    # Extra interfaces: profiles that include them (matched by VID/PID, the same way they are switched)
+    if ($users.Count -eq 0 -and $InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}') {
+        $vp = $Matches[0]
+        $users = @($script:Profiles | Where-Object { $_.IncludeRelated -and @($_.DeviceIds | Where-Object { $_ -like "*$vp*" }).Count } | ForEach-Object { "$($_.Name) (extra)" })
+    }
+    return $users -join ', '
 }
 
 function Get-ProfileSubtitle($ProfileObj) {
@@ -8426,6 +8495,7 @@ function Get-ProfileSubtitle($ProfileObj) {
     $mic = Get-PttProfileSummary $ProfileObj
     if ($mic -ne 'Global') { $parts += "Mic: $mic" }
     if ($ProfileObj.EnforceDeviceOrder) { $parts += 'ordered' }
+    if ($ProfileObj.IncludeRelated) { $parts += '+ extra interfaces' }
     return ($parts -join '  |  ')
 }
 
@@ -8521,9 +8591,11 @@ function Load-ProfileEditor {
 
     # Controllers
     $ui.CtlEnforce.Checked = [bool]$p.EnforceDeviceOrder
+    $ui.CtlRelated.Checked = [bool]$p.IncludeRelated
     $ui.CtlDelay.Value = [Math]::Max(100, [Math]::Min(5000, [int]$p.DeviceOrderDelayMs))
     $ui.CtlDirty = $false
     Fill-ControllerList -FromProfile
+    Update-RelatedInfo
 
     # Triggers & apps
     Fill-PathList $ui.TrigList $p.TriggerExes
@@ -8549,6 +8621,17 @@ function Fill-PathList($ListBox, $Paths) {
 }
 
 # ---------- Controllers page ----------
+# Shows which extra interfaces the "Include their extra interfaces" option covers for the ticked controllers
+function Update-RelatedInfo {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.CtlRelatedInfo) { return }
+    $p = $ui.EditorProfile
+    if (-not $p) { $ui.CtlRelatedInfo.Text = ''; return }
+    $txt = try { Get-RelatedSummary $p @(Get-CheckedControllerOrder) } catch { '' }
+    $ui.CtlRelatedInfo.Text = if ($ui.CtlRelated.Checked) { $txt } else { "Off: extra interfaces stay as they are. $($txt -replace '^Also switched: ', 'Would include: ')" }
+    $ui.Tip.SetToolTip($ui.CtlRelatedInfo, $ui.CtlRelatedInfo.Text)
+}
+
 function Get-CheckedControllerOrder {
     $ids = @()
     $lv = $script:UI.CtlList
@@ -8567,6 +8650,7 @@ function Test-ControllerPageDirty {
     $p = $ui.EditorProfile
     if (-not $p) { return $false }
     if ([bool]$ui.CtlEnforce.Checked -ne [bool]$p.EnforceDeviceOrder) { return $true }
+    if ([bool]$ui.CtlRelated.Checked -ne [bool]$p.IncludeRelated) { return $true }
     if ([int]$ui.CtlDelay.Value -ne [Math]::Max(100, [Math]::Min(5000, [int]$p.DeviceOrderDelayMs))) { return $true }
     $now = @(Get-CheckedControllerOrder)
     $saved = @($p.DeviceIds | Where-Object { $_ })
@@ -8661,15 +8745,29 @@ function Save-ControllerPage {
     $ui = $script:UI
     $p = $ui.EditorProfile
     if (-not $p) { return }
+    $wasRelated = [bool]$p.IncludeRelated
+    $oldRelated = @()
+    if ($wasRelated) { try { $oldRelated = @((Get-ProfileRelatedMap)[$p.Name]) } catch { } }
     $p.DeviceIds = @(Get-CheckedControllerOrder)
     $p.EnforceDeviceOrder = $ui.CtlEnforce.Checked
+    $p.IncludeRelated = $ui.CtlRelated.Checked
     $p.DeviceOrderDelayMs = [int]$ui.CtlDelay.Value
     $ui.CtlDirty = $false
     Save-Config
-    Write-Log "Updated '$($p.Name)': $(@($p.DeviceIds).Count) controller(s), ordered: $($p.EnforceDeviceOrder)."
+    Write-Log "Updated '$($p.Name)': $(@($p.DeviceIds).Count) controller(s), ordered: $($p.EnforceDeviceOrder), extra interfaces: $($p.IncludeRelated)."
+    # Turning the option off hands the extra interfaces back to Windows: switch them on again
+    if ($wasRelated -and -not $p.IncludeRelated) {
+        $stillUsed = @{}
+        foreach ($v in (Get-ProfileRelatedMap).Values) { foreach ($id in @($v)) { $stillUsed[$id] = $true } }
+        foreach ($id in $oldRelated) { if (-not $stillUsed.ContainsKey($id)) { Set-DeviceStateById -InstanceId $id -Enable $true } }
+    }
     if ($script:ActiveProfileName -eq $p.Name) {
         Set-Busy "Applying controllers for '$($p.Name)'..."
         try { Apply-ProfileState -TargetProfileName $p.Name -ForceReapply $true } finally { Clear-Busy 'Controllers saved and applied.' }
+    } elseif ($p.IncludeRelated -ne $wasRelated -and $p.IncludeRelated) {
+        # Not active: its extra interfaces are switched off now, like its controllers
+        Set-Busy "Applying extra interfaces for '$($p.Name)'..."
+        try { Apply-ProfileState -TargetProfileName $script:ActiveProfileName -ForceReapply $true } finally { Clear-Busy 'Controllers saved and applied.' }
     } else {
         Rebuild-ContextMenu
         Clear-Busy 'Controllers saved.'
@@ -10453,6 +10551,7 @@ $script:UiTipText = [ordered]@{
     BtnCtlDown      = 'Moves the selected controller later in the order.'
     BtnCtlRefresh   = 'Looks for connected controllers again.'
     CtlAllHid       = 'Also lists other HID devices (not just game controllers), so they can be added to this profile. Keyboards and mice are never offered.'
+    CtlRelated      = 'Off (default): only the ticked controllers are switched. On: their other interfaces under the same VID/PID (a dash''s lights, a stick''s vendor channel) are also turned off when the profile is off and on when it''s active.'
     CtlEnforce      = 'When the profile activates, re-enables its controllers one at a time in the order above, so games number them the same way every time.'
     CtlDelay        = 'Pause between controllers when re-enabling them in order (milliseconds).'
     BtnOrderNow     = 'Re-enables this profile''s controllers in order right now.'
@@ -10788,13 +10887,18 @@ function Initialize-ManagerWindow {
     # ----- Controllers page -----
     $ctlHint = New-UiLabel 'Tick the controllers this profile uses. They are enabled while it is active; controllers that only other profiles use are disabled. The order of the ticked rows is the order used below.' 10 6 ($PW - 20) 36 'Top,Left,Right'
     $ctlHint.ForeColor = $script:Theme.Muted
-    $ui.CtlList = New-UiListView 10 44 ($PW - 140) 342 @('#', 36, 'Controller', 230, 'Status', 90, 'VID / PID', 110, 'Instance ID', 330) $true
+    $ui.CtlList = New-UiListView 10 44 ($PW - 140) 314 @('#', 36, 'Controller', 230, 'Status', 90, 'VID / PID', 110, 'Instance ID', 330) $true
     $ui.BtnCtlUp = New-UiButton ([string][char]0x25B2 + ' Up') ($PW - 120) 44 110 30 'Top,Right'
     $ui.BtnCtlDown = New-UiButton ([string][char]0x25BC + ' Down') ($PW - 120) 80 110 30 'Top,Right'
     $ui.BtnCtlRefresh = New-UiButton 'Rescan' ($PW - 120) 128 110 30 'Top,Right'
     $ui.CtlAllHid = New-Object System.Windows.Forms.CheckBox
     $ui.CtlAllHid.Text = 'Show all USB HID devices'; $ui.CtlAllHid.Location = UiPt ($PW - 120) 166; $ui.CtlAllHid.Size = UiSz 112 40; $ui.CtlAllHid.Anchor = 'Top,Right'
-    $cPc.Controls.AddRange(@($ctlHint, $ui.CtlList, $ui.BtnCtlUp, $ui.BtnCtlDown, $ui.BtnCtlRefresh, $ui.CtlAllHid))
+    $ui.CtlRelated = New-Object System.Windows.Forms.CheckBox
+    $ui.CtlRelated.Text = 'Include their extra interfaces'
+    $ui.CtlRelated.Location = UiPt 10 364; $ui.CtlRelated.Size = UiSz 210 22; $ui.CtlRelated.Anchor = 'Bottom,Left'
+    $ui.CtlRelatedInfo = New-UiLabel '' 224 366 ($PW - 374) 20 'Bottom,Left,Right'
+    $ui.CtlRelatedInfo.ForeColor = $script:Theme.Muted; $ui.CtlRelatedInfo.AutoEllipsis = $true
+    $cPc.Controls.AddRange(@($ctlHint, $ui.CtlList, $ui.BtnCtlUp, $ui.BtnCtlDown, $ui.BtnCtlRefresh, $ui.CtlAllHid, $ui.CtlRelated, $ui.CtlRelatedInfo))
     $ui.CtlScan = New-UiScanIndicator $cPc 10 392
     $ui.CtlEnforce = New-Object System.Windows.Forms.CheckBox
     $ui.CtlEnforce.Text = 'Re-enable the ticked controllers one by one, in this order, whenever the profile activates (fixes the order games and joy.cpl see)'
@@ -11551,6 +11655,7 @@ function Register-ManagerEvents {
         if ($script:UI.CtlAllHid.Checked -and -not $script:UI.ScanWasAll) { Request-DeviceScan $true } else { Fill-ControllerList }
     })
     $ui.CtlEnforce.Add_Click({ $script:UI.CtlDirty = $true })
+    $ui.CtlRelated.Add_Click({ $script:UI.CtlDirty = $true; Update-RelatedInfo })
     $ui.CtlDelay.Add_ValueChanged({ $script:UI.CtlDirty = $true })
     $ui.BtnCtlSave.Add_Click({ Save-ControllerPage })
     $ui.BtnOrderNow.Add_Click({
