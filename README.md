@@ -6,7 +6,7 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 **Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude.
 
-**Current version: 8.7.4**
+**Current version: 8.8.0**
 
 ## Quick Start
 
@@ -71,6 +71,19 @@ If you later launch a same-or-newer version from somewhere else (for example `Do
 - **Safety:** Enforces single-instance execution. On exit it returns to the idle state and unmutes any inputs it was controlling (see [How It Works](#how-it-works)).
 
 ## What's new
+
+### Displays (8.8)
+
+A new **Displays** page (under **Set up**) and a **Displays** page in each profile.
+
+- **Monitors:** every connected monitor, with its connection, on/off state, primary, resolution, refresh rate and position.
+- **Turn on / Turn off:** a monitor that's turned off is removed from the desktop, and most monitors then go to standby.
+- **Make primary.**
+- **Set resolution / refresh:** pick from the modes the monitor supports.
+- **Safety net:** every manual change asks **Keep / Revert** and goes back by itself after 15 seconds, in case you can't see the screen.
+- **Saved layouts:** arrange the monitors the way you want, then click **Save current layout as...** (for example "Desk" with two monitors on, or "Racing rig" with the three rig monitors on). A layout records which monitors are on, the primary, positions, resolution and refresh rate.
+- **Default layout:** **When no profile is active, use:** picks the layout RigSwitch goes back to whenever no profile is running.
+- **Per profile:** on a profile's **Displays** page, choose a layout, **Use the default layout**, or **Don't change displays**. When the profile turns on, the monitors switch to its layout; when it ends, the default layout returns. Nothing happens if the monitors are already set up that way.
 
 ### Keyboard & mouse, and VR (8.7)
 
