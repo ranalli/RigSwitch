@@ -2,7 +2,7 @@
 
 A lightweight Windows system tray utility that automatically manages custom HID game controller profiles (such as VIRPIL, Simucube, or Heusinkveld setups), companion apps (such as **JoyToKey**, **SimHub**, or **VoiceAttack**), Windows default audio devices, and microphone hotkeys based on which trigger executables are running.
 
-**Current version: 6.9.2**
+**Current version: 7.1.0**
 
 ## Quick Start
 
@@ -140,6 +140,33 @@ The tray tooltip shows the active profile and, while mic hotkeys are on, whether
 - By default both the *Default Device* and *Default Communications Device* roles are set. To leave the Communications role alone, set `$script:AudioSetCommunicationsDevice = $false` near the top of the script.
 - Audio switching uses Windows' undocumented `IPolicyConfig` interface (the same one the Sound control panel uses). It is long-standing and works on Windows 10 and 11, but Microsoft could change it.
 
+
+If Windows gives a USB audio device a new ID (it shows up as "2- USB Audio Device" after a port change or reinstall), the app finds it again by name, uses it, and updates the saved setting. This applies to profile audio, the main defaults, and the microphones that mic hotkeys control. A device that's genuinely unplugged is skipped, and the next choice is used: the profile's setting first, then the main default.
+### Audio mirroring
+
+Plays whatever your default output plays on other output devices at the same time, for example headphones, a digital-output speaker and a capture device.
+
+- **Main list (Audio tab):** tick the devices to mirror to, optionally set an **extra delay** per device to line it up with the others, choose a **mirror buffer** (15 ms suits most PCs), then click **Save mirroring**.
+- **Per profile (Audio & Mic page):** choose **Use the main mirror list**, **No mirroring**, or **Mirror to the devices ticked below**, then click **Save audio**.
+- **The default output itself** is never mirrored into itself. When a profile changes the default output, the mirror follows it.
+- **Status column:** shows each mirror's measured delay and any dropouts.
+- **Recovery:** if a device is unplugged or the default output changes, mirroring restarts on its own within a few seconds. A mirror device you saved still works if Windows gives it a new ID (for example "2- USB Audio Device").
+
+**Sleep and the display.** Mirroring never stops your monitor from turning off, because the display timeout only looks at your input. Open audio streams do stop the PC from *sleeping*, though, so **Pause mirroring after N seconds of silence** is on by default (30 s). It works like this:
+- After that long with no sound, every mirror stream is closed. The Status column shows *Paused (silent) - PC can sleep*.
+- While paused, the app only reads the default output's level meter, the same thing the volume mixer bars show. That opens no stream and doesn't keep the PC awake.
+- When sound starts, mirroring reopens within about 0.1 s. Only that first moment is missing on the mirror devices; your main output is never affected.
+
+Untick the option if you'd rather mirroring never pauses. To confirm the PC can sleep, run `powercfg /requests` while mirroring is paused: you should see no audio entry from this app.
+
+**How it works:** the app uses Windows' own audio engine (WASAPI). It records the default output (loopback) and plays it into each mirror device on a high-priority "Pro Audio" thread. It needs no driver and no virtual cable, and it's all C# embedded in the script.
+- **Delay:** the main output gets no added delay. Wired mirror devices typically run about 15–30 ms behind, depending on the buffer. Bluetooth devices add their own delay on top.
+- **Clock drift:** each device runs on its own clock, so the app keeps drift in check by occasionally dropping or holding a few milliseconds.
+
+**Match output formats** and **Match input formats** are separate buttons, and outputs are only ever compared with other outputs and inputs with other inputs. Each button first checks which sample rates every device in its group supports natively. It then picks the rate they all share, preferring 48 kHz, then 44.1 kHz, then higher rates. Each device is set to that rate at the best bit depth it supports (24-bit, else 16-bit). If no rate is shared by every device, the most widely supported one is used and the rest are left alone. You see the full plan (current format and what will change) before anything changes.
+
+Matching **outputs** matters for mirroring: when they all share a rate, the copy needs no resampling, which keeps delay and CPU use down and avoids crackles. Matching **inputs** helps when several microphones or capture devices are recorded together. Current formats are saved first. **Undo format changes** asks whether to restore outputs, inputs or both.
+
 ### Mic hotkeys
 
 Pick the inputs to control, one or more hotkeys, and a hotkey mode:
@@ -179,7 +206,7 @@ Pick the inputs to control, one or more hotkeys, and a hotkey mode:
 The app is built to stay light while you play:
 - **Event-driven polling:** Windows reports when any program starts or stops, and the profile check only runs then, plus a safety check every 15 seconds. You can turn that safety check off in Settings (**Extra profile check every 15 s while process events are active**). Then the app works only when a program starts or stops. If Windows' process-trace events can't be used, it falls back to WMI's own 2-second process check, and only if that also fails does it go back to checking every 3 seconds. The status bar shows which mode is active, and the log records why events weren't available. Each check takes one snapshot of the running programs.
 - **Memory trim:** closing the manager window to the tray hands unused memory back to Windows.
-- **Compiled-helper cache:** the C# helpers embedded in the script (audio, mic hotkeys, controller reading, USB tree, process events, DirectInput checks) are compiled once and reused from `%LOCALAPPDATA%\SCMonitor\cache`. Before, they were compiled on every launch, which took several seconds.
+- **Compiled-helper cache:** the C# helpers embedded in the script (audio, audio mirroring, mic hotkeys, controller reading, USB tree, process events, DirectInput checks) are compiled once and reused from `%LOCALAPPDATA%\SCMonitor\cache`. Before, they were compiled on every launch, which took several seconds.
   - Each cached DLL is named after a SHA-256 hash of its C# source, so editing or updating the script rebuilds it.
   - The DLL's own SHA-256 is stored beside it and checked before every load. A file that doesn't match is deleted and rebuilt from the script.
   - The C# source stays in the `.ps1`, so everything the app runs can still be inspected there.
