@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '7.0.0'
+$script:AppVersion  = '7.1.0'
 $script:AppName     = 'Controller Profile Monitor'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrl = 'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/ControllerProfileMonitor.ps1'
@@ -2509,6 +2509,14 @@ namespace AudioMirrorNs
         [PreserveSig] int ReleaseBuffer(uint frames, uint flags);
     }
 
+    // Endpoint peak meter (what the volume mixer bars show). Reading it opens no audio stream,
+    // so it doesn't stop the PC from sleeping.
+    [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioMeterM
+    {
+        [PreserveSig] int GetPeakValue(out float peak);
+    }
+
     // Undocumented, long-stable interface behind the Sound control panel (format get/set)
     [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IPolicyConfigM
@@ -2550,6 +2558,23 @@ namespace AudioMirrorNs
             if (hr != 0) throw new COMException("Activate failed", hr);
             return (IAudioClientM)o;
         }
+        public static IAudioMeterM Meter(IMMDeviceEnumeratorM en, string id)
+        {
+            try
+            {
+                IMMDeviceM dev;
+                if (en.GetDevice(id, out dev) != 0 || dev == null) return null;
+                Guid iid = new Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064");
+                object o;
+                if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return null;
+                return (IAudioMeterM)o;
+            }
+            catch { return null; }
+        }
+        public static void Release(object o)
+        {
+            try { if (o != null && Marshal.IsComObject(o)) Marshal.FinalReleaseComObject(o); } catch { }
+        }
     }
 
     class Target
@@ -2580,6 +2605,10 @@ namespace AudioMirrorNs
         public static string SourceId = "";
         public static string LastError = "";
         public static bool Running { get { return worker != null && worker.IsAlive; } }
+        // Seconds of silence before all streams are closed so the PC can sleep (0 = never pause). Can change while running.
+        public static volatile int PauseAfterSec = 30;
+        static volatile bool paused;
+        public static bool Paused { get { return paused && Running; } }
 
         // sourceId "" = current default output. delaysMs: extra delay per target. buffer: target fill in ms (lower = less delay, more risk of crackle)
         public static void Start(string sourceId, string[] targetIds, int[] delaysMs, int buffer)
@@ -2627,15 +2656,45 @@ namespace AudioMirrorNs
             List<string> s = new List<string>();
             lock (sync)
             {
-                s.Add("SRC|" + SourceId + "|" + LastError + "|" + (Running ? "1" : "0"));
+                s.Add("SRC|" + SourceId + "|" + LastError + "|" + (Running ? "1" : "0") + "|" + (Paused ? "1" : "0"));
                 foreach (Target t in targets)
                     s.Add("TGT|" + t.Id + "|" + (t.Alive ? "1" : "0") + "|" + t.LatencyMs.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "|" + t.Underruns + "|" + t.Drops + "|" + t.Error);
             }
             return s.ToArray();
         }
 
+        // Runs mirroring sessions. After PauseAfterSec of silence a session closes every stream (nothing then
+        // keeps the PC awake) and this waits on the source's peak meter; the first sound reopens everything.
         static void Loop()
         {
+            paused = false;
+            while (run)
+            {
+                if (!Session()) break;   // false = stopped or failed
+                paused = true;
+                IAudioMeterM meter = null;
+                try
+                {
+                    meter = Native.Meter(Native.Enumerator(), SourceId);
+                    while (run && meter != null)
+                    {
+                        float pk;
+                        if (meter.GetPeakValue(out pk) != 0 || pk > 0.0001f) break;
+                        Thread.Sleep(25);
+                    }
+                }
+                catch { }
+                finally { Native.Release(meter); paused = false; }
+            }
+        }
+
+        // One mirroring session. Returns true when it ended because of silence (the caller then waits for sound).
+        static bool Session()
+        {
+            bool pause = false;
+            IAudioMeterM meter = null;
+            IAudioCaptureClientM capRef = null;
+            List<Target> opened = new List<Target>();
             int mmIndex = 0;
             IntPtr mm = IntPtr.Zero;
             IntPtr fmt = IntPtr.Zero;
@@ -2658,6 +2717,7 @@ namespace AudioMirrorNs
                 object co;
                 src.GetService(ref ic, out co);
                 IAudioCaptureClientM cap = (IAudioCaptureClientM)co;
+                capRef = cap;
 
                 List<Target> list = new List<Target>();
                 for (int i = 0; i < wantTargets.Length; i++)
@@ -2685,7 +2745,11 @@ namespace AudioMirrorNs
                     list.Add(t);
                 }
                 lock (sync) { targets = list; }
+                opened = list;
                 src.Start();
+                meter = Native.Meter(en, sid);   // null = can't detect silence, so never pause
+                int lastSound = Environment.TickCount;
+                int nextCheck = Environment.TickCount;
 
                 int fill = bufferMs * rate / 1000;
                 int slack = Math.Max(fill, 20 * rate / 1000);
@@ -2754,9 +2818,17 @@ namespace AudioMirrorNs
                         }
                         catch (Exception ex) { t.Alive = false; t.Error = ex.Message; }
                     }
+                    int limit = PauseAfterSec;
+                    if (limit > 0 && meter != null && unchecked(Environment.TickCount - nextCheck) >= 0)
+                    {
+                        nextCheck = Environment.TickCount + 200;
+                        float pk;
+                        if (meter.GetPeakValue(out pk) == 0 && pk > 0.0001f) lastSound = Environment.TickCount;
+                        else if (unchecked(Environment.TickCount - lastSound) > limit * 1000) { pause = true; break; }
+                    }
                     Thread.Sleep(1);
                 }
-                foreach (Target t in list) { try { if (t.Client != null) t.Client.Stop(); } catch { } }
+                foreach (Target t in list) { try { if (t.Client != null) t.Client.Stop(); } catch { } t.LatencyMs = 0; }
                 src.Stop();
             }
             catch (Exception ex)
@@ -2765,10 +2837,14 @@ namespace AudioMirrorNs
             }
             finally
             {
+                // Release every stream so Windows drops its "audio stream in use" request
+                foreach (Target t in opened) { Native.Release(t.Render); Native.Release(t.Client); t.Render = null; t.Client = null; }
+                Native.Release(capRef); Native.Release(src); Native.Release(meter);
                 if (fmt != IntPtr.Zero) Native.CoTaskMemFree(fmt);
                 if (mm != IntPtr.Zero) Native.AvRevertMmThreadCharacteristics(mm);
                 Native.timeEndPeriod(1);
             }
+            return pause;
         }
 
         static void Push(Target t, IntPtr data, int bytes, bool silent)
@@ -2878,9 +2954,55 @@ namespace AudioMirrorNs
             return b;
         }
 
-        // Sets the device to 48 kHz at the best bit depth it supports natively (24 packed, 24-in-32, then 16).
+        static readonly int[] Rates = { 44100, 48000, 88200, 96000, 176400, 192000 };
+
+        // Formats the device supports natively (exclusive-mode check), as "rate:bits,rate:bits,..."
+        // bits is the best of 24 (packed or in 32) and 16 for that rate. "" if it can't be probed.
+        public static string Probe(string id)
+        {
+            try
+            {
+                IMMDeviceEnumeratorM en = Native.Enumerator();
+                string did;
+                IAudioClientM ac = Native.Client(en, id, out did);
+                IntPtr mix;
+                if (ac.GetMixFormat(out mix) != 0) return "";
+                int channels = Marshal.ReadInt16(mix, 2);
+                int tag = Marshal.ReadInt16(mix, 0) & 0xFFFF;
+                int mask = tag == 0xFFFE ? Marshal.ReadInt32(mix, 20) : (channels == 1 ? 0x4 : channels == 2 ? 0x3 : 0);
+                Native.CoTaskMemFree(mix);
+                int[,] tries = { { 24, 24 }, { 32, 24 }, { 16, 16 } };
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                foreach (int rate in Rates)
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        byte[] dev = Ext(rate, channels, tries[i, 0], tries[i, 1], mask, false);
+                        IntPtr p = Marshal.AllocHGlobal(dev.Length);
+                        try
+                        {
+                            Marshal.Copy(dev, 0, p, dev.Length);
+                            IntPtr closest;
+                            if (ac.IsFormatSupported(1, p, out closest) == 0)
+                            {
+                                if (sb.Length > 0) sb.Append(',');
+                                sb.Append(rate).Append(':').Append(tries[i, 1]);
+                                break;
+                            }
+                        }
+                        finally { Marshal.FreeHGlobal(p); }
+                    }
+                }
+                return sb.ToString();
+            }
+            catch { return ""; }
+        }
+
+        public static string SetTo48k(string id) { return SetFormat(id, 48000); }
+
+        // Sets the device to the given rate at the best bit depth it supports natively (24 packed, 24-in-32, then 16).
         // Returns "48000 Hz, 24-bit" style text, or "" if nothing suitable was accepted.
-        public static string SetTo48k(string id)
+        public static string SetFormat(string id, int rate)
         {
             try
             {
@@ -2896,20 +3018,20 @@ namespace AudioMirrorNs
                 int[,] tries = { { 24, 24 }, { 32, 24 }, { 16, 16 } };
                 for (int i = 0; i < 3; i++)
                 {
-                    byte[] dev = Ext(48000, channels, tries[i, 0], tries[i, 1], mask, false);
+                    byte[] dev = Ext(rate, channels, tries[i, 0], tries[i, 1], mask, false);
                     IntPtr p = Marshal.AllocHGlobal(dev.Length);
                     Marshal.Copy(dev, 0, p, dev.Length);
                     try
                     {
                         IntPtr closest;
                         if (ac.IsFormatSupported(1, p, out closest) != 0) continue;   // exclusive-mode check = native support
-                        byte[] mx = Ext(48000, channels, 32, 32, mask, true);
+                        byte[] mx = Ext(rate, channels, 32, 32, mask, true);
                         IntPtr pm = Marshal.AllocHGlobal(mx.Length);
                         Marshal.Copy(mx, 0, pm, mx.Length);
                         try
                         {
                             IPolicyConfigM pc = (IPolicyConfigM)Native.PolicyConfig();
-                            if (pc.SetDeviceFormat(id, p, pm) == 0) return "48000 Hz, " + tries[i, 1] + "-bit";
+                            if (pc.SetDeviceFormat(id, p, pm) == 0) return rate + " Hz, " + tries[i, 1] + "-bit";
                         }
                         finally { Marshal.FreeHGlobal(pm); }
                     }
@@ -3383,6 +3505,7 @@ $script:AppSettings = [pscustomobject]@{
     LogLevel          = 'Info'
     ShowNotifications = $true
     MirrorBufferMs    = 15
+    MirrorPauseSec    = 30   # close mirror streams after this much silence so the PC can sleep (0 = never)
     AutoFixInterfaces = $true
     CacheCompiledHelpers = $true
     SafetyCheck15s    = $true
@@ -3567,6 +3690,7 @@ function Load-Config {
                 if ($null -ne $raw.Settings.AutoCheckUpdates) { $script:AppSettings.AutoCheckUpdates = [bool]$raw.Settings.AutoCheckUpdates }
                 if ($null -ne $raw.Settings.AutoUpdate) { $script:AppSettings.AutoUpdate = [bool]$raw.Settings.AutoUpdate }
                 if ($null -ne $raw.Settings.ShowNotifications) { $script:AppSettings.ShowNotifications = [bool]$raw.Settings.ShowNotifications }
+                if ($null -ne $raw.Settings.MirrorPauseSec) { $script:AppSettings.MirrorPauseSec = [Math]::Max(0, [Math]::Min(3600, [int]$raw.Settings.MirrorPauseSec)) }
                 if ($null -ne $raw.Settings.MirrorBufferMs) { $script:AppSettings.MirrorBufferMs = [Math]::Max(5, [Math]::Min(60, [int]$raw.Settings.MirrorBufferMs)) }
                 if ($null -ne $raw.Settings.AutoFixInterfaces) { $script:AppSettings.AutoFixInterfaces = [bool]$raw.Settings.AutoFixInterfaces }
                 if ($null -ne $raw.Settings.CacheCompiledHelpers) { $script:AppSettings.CacheCompiledHelpers = [bool]$raw.Settings.CacheCompiledHelpers }
@@ -4539,6 +4663,7 @@ function Get-EffectiveMirror {
 function Update-AudioMirror([switch]$Force) {
     if (-not $script:AudioMirrorOk) { return }
     try {
+        [AudioMirrorNs.AudioMirror]::PauseAfterSec = [int]$script:AppSettings.MirrorPauseSec
         $eff = Get-EffectiveMirror
         $eps = @([AudioSwitcher]::GetEndpoints($false))
         $defId = [AudioMirrorNs.AudioMirror]::DefaultRenderId()
@@ -4571,6 +4696,11 @@ function Update-AudioMirror([switch]$Force) {
 # Every few seconds: restart if the default output changed, the engine died, or a target dropped out
 function Test-AudioMirrorHealth {
     if (-not $script:AudioMirrorOk -or -not $script:MirrorSig) { return }
+    $p = [AudioMirrorNs.AudioMirror]::Paused
+    if ($p -ne [bool]$script:MirrorWasPaused) {
+        $script:MirrorWasPaused = $p
+        Write-Log $(if ($p) { "Audio mirroring paused after $($script:AppSettings.MirrorPauseSec) s of silence (streams closed; the PC can sleep)." } else { 'Audio mirroring resumed (sound detected).' }) 'Debug'
+    }
     $since = ([DateTime]::UtcNow - $script:MirrorLastStart).TotalSeconds
     $running = [AudioMirrorNs.AudioMirror]::Running
     $src = [AudioMirrorNs.AudioMirror]::SourceId
@@ -4589,10 +4719,11 @@ function Test-AudioMirrorHealth {
 function Get-AudioMirrorStatusMap {
     $map = @{}
     if (-not $script:AudioMirrorOk) { return $map }
+    $isPaused = [AudioMirrorNs.AudioMirror]::Paused
     foreach ($l in @([AudioMirrorNs.AudioMirror]::Status())) {
         $x = $l -split '\|', 7
         if ($x[0] -ne 'TGT') { continue }
-        $map[$x[1]] = if ($x[2] -eq '1') { "Mirroring, ~$([Math]::Round([double]::Parse($x[3], [Globalization.CultureInfo]::InvariantCulture))) ms$(if ([int]$x[4] -gt 0) { ", $($x[4]) dropout(s)" })" } else { "Error: $($x[6])" }
+        $map[$x[1]] = if ($isPaused -and $x[2] -eq '1') { 'Paused (silent) - PC can sleep' } elseif ($x[2] -eq '1') { "Mirroring, ~$([Math]::Round([double]::Parse($x[3], [Globalization.CultureInfo]::InvariantCulture))) ms$(if ([int]$x[4] -gt 0) { ", $($x[4]) dropout(s)" })" } else { "Error: $($x[6])" }
     }
     return $map
 }
@@ -4644,55 +4775,148 @@ function Update-MirrorListStatus($Lv) {
 }
 
 # Sets every connected audio device (outputs and inputs) to 48 kHz at its best supported bit depth, with undo
-function Invoke-MatchAudioFormats {
-    if (-not $script:AudioMirrorOk) { [void][System.Windows.Forms.MessageBox]::Show("The audio tools couldn't be loaded: $($script:AudioMirrorError)", $script:AppName); return }
-    $devs = @()
-    foreach ($cap in @($false, $true)) {
-        foreach ($ep in @([AudioSwitcher]::GetEndpoints($cap))) {
-            $cur = [AudioMirrorNs.AudioFormatTool]::Describe([string]$ep.Id)
-            $devs += [pscustomobject]@{ Id = [string]$ep.Id; Name = [string]$ep.Name; Kind = $(if ($cap) { 'Input' } else { 'Output' }); Current = $cur }
+function Test-IsRenderId([string]$Id) { return $Id -like '{0.0.0.*' }   # capture endpoints start with {0.0.1.
+
+# Preferred sample rates, best first: 48 kHz is what Windows, games and most hardware run natively;
+# higher rates only add CPU and buffer cost for mirroring with no audible gain.
+$script:FormatRatePref = @(48000, 44100, 96000, 88200, 192000, 176400)
+
+function ConvertFrom-FormatProbe([string]$Text) {
+    $map = @{}
+    foreach ($part in @($Text -split ',' | Where-Object { $_ })) {
+        $kv = $part -split ':'
+        if ($kv.Count -eq 2) { $map[[int]$kv[0]] = [int]$kv[1] }
+    }
+    return $map
+}
+
+# Works out one common rate for a group of devices of the same kind. Outputs and inputs are
+# never compared with each other: call this once per kind.
+function Get-FormatPlan([object[]]$Devs) {
+    $probed = @($Devs | Where-Object { $_.Supported.Count -gt 0 })
+    $rate = 0
+    foreach ($r in $script:FormatRatePref) {
+        if ($probed.Count -and @($probed | Where-Object { $_.Supported.ContainsKey($r) }).Count -eq $probed.Count) { $rate = $r; break }
+    }
+    $allCommon = ($rate -ne 0)
+    if (-not $allCommon) {
+        # No rate every device supports: use the one most of them share (preferred order breaks ties)
+        $best = -1
+        foreach ($r in $script:FormatRatePref) {
+            $n = @($probed | Where-Object { $_.Supported.ContainsKey($r) }).Count
+            if ($n -gt $best) { $best = $n; $rate = $r }
         }
     }
-    $lines = @($devs | ForEach-Object { $c = $_.Current -split '\|'; "$($_.Kind): $($_.Name) - now $(if ($_.Current) { "$($c[0]) Hz, $($c[1])-bit, $($c[2]) ch" } else { 'unknown' })" })
-    $msg = "Set every connected audio device to the same format (48000 Hz, at the best bit depth each device supports: 24-bit, else 16-bit)?`n`nMatching formats means Windows doesn't have to resample between devices, which lowers mirroring delay and avoids crackles.`n`n$($lines -join "`n")`n`nCurrent settings are saved first; 'Undo format changes' puts them back. Audio may cut out for a moment on each device."
-    if (-not (Confirm-Action 'Match audio formats' $msg)) { return }
-    $wasMirror = [AudioMirrorNs.AudioMirror]::Running
-    [AudioMirrorNs.AudioMirror]::Stop()
-    $done = @(); $failed = @()
-    Set-Busy 'Matching audio formats...'
+    foreach ($d in $Devs) {
+        $d | Add-Member -NotePropertyName TargetRate -NotePropertyValue 0 -Force
+        $d | Add-Member -NotePropertyName Plan -NotePropertyValue '' -Force
+        if ($d.Supported.Count -eq 0) { $d.Plan = "leave as is (couldn't check - in use by another app in exclusive mode?)" }
+        elseif (-not $d.Supported.ContainsKey($rate)) { $d.Plan = "leave as is ($rate Hz not supported; it will be resampled)" }
+        else {
+            $d.TargetRate = $rate
+            $bits = $d.Supported[$rate]
+            $c = $d.Current -split '\|'
+            if ($d.Current -and [int]$c[0] -eq $rate -and [int]$c[1] -eq $bits) { $d.Plan = 'already matched' }
+            else { $d.Plan = "-> $rate Hz, $bits-bit" }
+        }
+    }
+    return [pscustomobject]@{ Rate = $rate; AllCommon = $allCommon; Devices = $Devs }
+}
+
+function Invoke-MatchAudioFormats([ValidateSet('Output', 'Input')][string]$Kind = 'Output') {
+    if (-not $script:AudioMirrorOk) { [void][System.Windows.Forms.MessageBox]::Show("The audio tools couldn't be loaded: $($script:AudioMirrorError)", $script:AppName); return }
+    $isCap = ($Kind -eq 'Input')
+    $devs = @()
+    Set-Busy "Checking what each $($Kind.ToLower()) device supports..."
     try {
-        foreach ($d in $devs) {
+        foreach ($ep in @([AudioSwitcher]::GetEndpoints($isCap))) {
+            $id = [string]$ep.Id
+            $devs += [pscustomobject]@{
+                Id        = $id
+                Name      = [string]$ep.Name
+                Current   = [AudioMirrorNs.AudioFormatTool]::Describe($id)
+                Supported = (ConvertFrom-FormatProbe ([AudioMirrorNs.AudioFormatTool]::Probe($id)))
+            }
+            [System.Windows.Forms.Application]::DoEvents()
+        }
+    } finally { Clear-Busy }
+    if ($devs.Count -eq 0) { [void][System.Windows.Forms.MessageBox]::Show("No connected $($Kind.ToLower()) devices were found.", $script:AppName); return }
+    $plan = Get-FormatPlan $devs
+    $lines = @($devs | ForEach-Object {
+        $c = $_.Current -split '\|'
+        $now = if ($_.Current) { "$($c[0]) Hz, $($c[1])-bit" } else { 'unknown' }
+        "$($_.Name): now $now  $($_.Plan)"
+    })
+    $head = if ($plan.AllCommon) { "Every $($Kind.ToLower()) device supports $($plan.Rate) Hz natively, so they'll all be set to it (each at the best bit depth it supports)." }
+            else { "No sample rate is supported by every $($Kind.ToLower()) device. $($plan.Rate) Hz is shared by the most, so those devices will use it; the rest stay as they are." }
+    $why = if ($isCap) { 'Inputs are only compared with other inputs. Matching them helps when several microphones or capture devices are recorded or monitored together.' }
+           else { 'Outputs are only compared with other outputs. Matching them lets mirroring copy audio without resampling, which keeps delay and CPU use down and avoids crackles.' }
+    $todo = @($plan.Devices | Where-Object { $_.TargetRate -and $_.Plan -ne 'already matched' })
+    if ($todo.Count -eq 0) {
+        [void][System.Windows.Forms.MessageBox]::Show("$head`n`n$($lines -join "`n")`n`nNothing to change.", "$($script:AppName) - $Kind formats")
+        return
+    }
+    $msg = "$head`n`n$why`n`n$($lines -join "`n")`n`nCurrent settings are saved first; 'Undo format changes' puts them back. Audio may cut out for a moment on each changed device. Continue?"
+    if (-not (Confirm-Action "Match $($Kind.ToLower()) formats" $msg)) { return }
+    $wasMirror = [AudioMirrorNs.AudioMirror]::Running
+    if (-not $isCap) { [AudioMirrorNs.AudioMirror]::Stop() }
+    $done = @(); $failed = @()
+    Set-Busy "Matching $($Kind.ToLower()) formats..."
+    try {
+        foreach ($d in $todo) {
             if (-not $script:AudioFormatBackup.ContainsKey($d.Id)) {
                 $b = [AudioMirrorNs.AudioFormatTool]::Backup($d.Id)
                 if ($b) { $script:AudioFormatBackup[$d.Id] = $b }
             }
-            $r = [AudioMirrorNs.AudioFormatTool]::SetTo48k($d.Id)
+            $r = [AudioMirrorNs.AudioFormatTool]::SetFormat($d.Id, [int]$d.TargetRate)
             if ($r) { $done += "$($d.Name): $r" } else { $failed += $d.Name }
             [System.Windows.Forms.Application]::DoEvents()
         }
         Save-Config
-    } finally { Clear-Busy 'Audio formats updated.' }
-    Write-Log "Matched audio formats: $($done -join '; ')$(if ($failed.Count) { " | unchanged: $($failed -join ', ')" })"
-    if ($wasMirror -or $script:MirrorSig) { Update-AudioMirror -Force }
-    $text = "Set to 48 kHz:`n- $($done -join "`n- ")"
-    if ($failed.Count) { $text += "`n`nLeft unchanged (48 kHz not supported or the device refused):`n- $($failed -join "`n- ")" }
-    [void][System.Windows.Forms.MessageBox]::Show($text, "$($script:AppName) - Audio formats")
+    } finally { Clear-Busy "$Kind formats updated." }
+    Write-Log "Matched $($Kind.ToLower()) formats at $($plan.Rate) Hz: $($done -join '; ')$(if ($failed.Count) { " | refused: $($failed -join ', ')" })"
+    if (-not $isCap -and ($wasMirror -or $script:MirrorSig)) { Update-AudioMirror -Force }
+    $text = "Changed:`n- $($done -join "`n- ")"
+    if ($done.Count -eq 0) { $text = 'No device accepted the change.' }
+    if ($failed.Count) { $text += "`n`nThe device refused the change:`n- $($failed -join "`n- ")" }
+    [void][System.Windows.Forms.MessageBox]::Show($text, "$($script:AppName) - $Kind formats")
 }
 
 function Undo-AudioFormats {
     if ($script:AudioFormatBackup.Count -eq 0) { [void][System.Windows.Forms.MessageBox]::Show('There are no saved audio formats to restore.', $script:AppName); return }
-    if (-not (Confirm-Action 'Undo format changes' "Put back the audio formats saved before 'Match all device formats' ($($script:AudioFormatBackup.Count) device(s))?")) { return }
+    $keys = @($script:AudioFormatBackup.Keys)
+    $outKeys = @($keys | Where-Object { Test-IsRenderId $_ })
+    $inKeys = @($keys | Where-Object { -not (Test-IsRenderId $_) })
+
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = "$($script:AppName) - Undo format changes"; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.StartPosition = 'CenterParent'; $f.ClientSize = New-Object System.Drawing.Size(360, 150); $f.Font = $script:UI.Form.Font
+    $lb = New-Object System.Windows.Forms.Label; $lb.Text = 'Put back the formats saved before matching for:'; $lb.Location = New-Object System.Drawing.Point(14, 14); $lb.AutoSize = $true
+    $co = New-Object System.Windows.Forms.CheckBox; $co.Text = "Output devices ($($outKeys.Count))"; $co.Location = New-Object System.Drawing.Point(18, 44); $co.AutoSize = $true; $co.Enabled = ($outKeys.Count -gt 0); $co.Checked = $co.Enabled
+    $ci = New-Object System.Windows.Forms.CheckBox; $ci.Text = "Input devices ($($inKeys.Count))"; $ci.Location = New-Object System.Drawing.Point(18, 72); $ci.AutoSize = $true; $ci.Enabled = ($inKeys.Count -gt 0); $ci.Checked = $ci.Enabled
+    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Restore'; $ok.DialogResult = 'OK'; $ok.Location = New-Object System.Drawing.Point(176, 108); $ok.Size = New-Object System.Drawing.Size(80, 28)
+    $cn = New-Object System.Windows.Forms.Button; $cn.Text = 'Cancel'; $cn.DialogResult = 'Cancel'; $cn.Location = New-Object System.Drawing.Point(264, 108); $cn.Size = New-Object System.Drawing.Size(80, 28)
+    $f.Controls.AddRange(@($lb, $co, $ci, $ok, $cn)); $f.AcceptButton = $ok; $f.CancelButton = $cn
+    $res = $f.ShowDialog($script:UI.Form)
+    $doOut = $co.Checked; $doIn = $ci.Checked
+    $f.Dispose()
+    if ($res -ne 'OK' -or -not ($doOut -or $doIn)) { return }
+
     $wasMirror = [bool]$script:MirrorSig
-    [AudioMirrorNs.AudioMirror]::Stop()
-    $ok = 0
-    foreach ($id in @($script:AudioFormatBackup.Keys)) {
-        if ([AudioMirrorNs.AudioFormatTool]::Restore($id, [string]$script:AudioFormatBackup[$id])) { $ok++; $script:AudioFormatBackup.Remove($id) }
+    if ($doOut) { [AudioMirrorNs.AudioMirror]::Stop() }
+    $okN = 0; $todo = @()
+    if ($doOut) { $todo += $outKeys }
+    if ($doIn) { $todo += $inKeys }
+    foreach ($id in $todo) {
+        if ([AudioMirrorNs.AudioFormatTool]::Restore($id, [string]$script:AudioFormatBackup[$id])) { $okN++; $script:AudioFormatBackup.Remove($id) }
     }
     Save-Config
-    Write-Log "Restored the saved audio format of $ok device(s)."
-    if ($wasMirror) { Update-AudioMirror -Force }
-    $msg = "Restored $ok device(s)."
-    if ($script:AudioFormatBackup.Count) { $msg += " $($script:AudioFormatBackup.Count) couldn't be restored (not connected?) and are kept for next time." }
+    $which = if ($doOut -and $doIn) { 'outputs and inputs' } elseif ($doOut) { 'outputs' } else { 'inputs' }
+    Write-Log "Restored the saved audio format of $okN device(s) ($which)."
+    if ($doOut -and $wasMirror) { Update-AudioMirror -Force }
+    $left = $todo.Count - $okN
+    $msg = "Restored $okN device(s)."
+    if ($left -gt 0) { $msg += " $left couldn't be restored (not connected?) and are kept for next time." }
     [void][System.Windows.Forms.MessageBox]::Show($msg, $script:AppName)
 }
 
@@ -8040,8 +8264,12 @@ function Fill-MainAudio {
         $bufs = @(5, 10, 15, 25, 40)
         $bi = [array]::IndexOf($bufs, [int]$script:AppSettings.MirrorBufferMs)
         $ui.MirBuffer.SelectedIndex = if ($bi -ge 0) { $bi } else { 2 }
+        $ps = [int]$script:AppSettings.MirrorPauseSec
+        $ui.MirPauseChk.Checked = ($ps -gt 0)
+        $ui.MirPauseSec.Value = [Math]::Max(5, [Math]::Min(3600, $(if ($ps -gt 0) { $ps } else { 30 })))
+        $ui.MirPauseSec.Enabled = $ui.MirPauseChk.Checked
         $ui.MirNote.Text = if (-not $script:AudioMirrorOk) { "Mirroring unavailable: $($script:AudioMirrorError)" }
-            elseif ($script:AudioFormatBackup.Count) { "$($script:AudioFormatBackup.Count) device format(s) changed by this app (Undo restores them)." }
+            elseif ($script:AudioFormatBackup.Count) { $bk = @($script:AudioFormatBackup.Keys); $no = @($bk | Where-Object { Test-IsRenderId $_ }).Count; "Formats changed by this app: $no output(s), $($bk.Count - $no) input(s). Undo restores them." }
             else { 'Tip: matching every device to 48 kHz avoids resampling, which lowers delay and crackle risk.' }
     }
     $lv = $ui.AudList
@@ -9656,9 +9884,12 @@ $script:UiTipText = [ordered]@{
     MirMainList     = 'Tick output devices that should also play whatever the default output plays. Used when no profile sets its own mirror list. The default output itself is skipped automatically.'
     MirMainDelay    = 'Extra delay for the selected mirror device, to line it up with another device (for example when one has its own processing delay).'
     MirBuffer       = 'How much audio is queued for each mirror device. Lower = less delay but more risk of crackles on a busy PC. 15 ms suits most systems.'
-    BtnMirSave      = 'Saves the main mirror list and buffer, and starts or updates mirroring.'
-    BtnFmtMatch     = 'Sets every connected output and input to 48 kHz (24-bit where supported, otherwise 16-bit) so Windows never has to resample between them. The current formats are saved first.'
-    BtnFmtUndo      = 'Puts back the formats saved before Match all device formats.'
+    BtnMirSave      = 'Saves the main mirror list, buffer and pause setting, and starts or updates mirroring.'
+    MirPauseChk     = 'While mirroring is running its audio streams stop Windows from sleeping. With this on, after the set time with no sound every stream is closed so the PC can sleep normally; the first sound brings mirroring back within about a tenth of a second. The display timeout is never affected either way.'
+    MirPauseSec     = 'How many seconds of silence before mirroring pauses. Applies to every profile.'
+    BtnFmtMatch     = 'Output devices only: finds the sample rate every output supports natively (48 kHz preferred) and sets them all to it, each at its best bit depth, so mirroring never has to resample. Shows the plan first; current formats are saved for undo.'
+    BtnFmtMatchIn   = 'Input devices only (microphones, capture devices): compared only with each other and matched to their own common sample rate (48 kHz preferred). Shows the plan first; current formats are saved for undo.'
+    BtnFmtUndo      = 'Puts back the formats saved before matching. Asks whether to restore outputs, inputs or both.'
     MirProfMode     = 'Use the main mirror list, turn mirroring off, or use this profile''s own list below while it is active.'
     MirProfList     = 'Output devices that mirror the default output while this profile is active (when "Mirror to the devices ticked below" is chosen). Saved with Save audio.'
     MirProfDelay    = 'Extra delay for the selected mirror device in this profile.'
@@ -10039,7 +10270,7 @@ function Initialize-ManagerWindow {
     $gbMain.Controls.AddRange(@($lm1, $ui.MAudOut, $lm2, $ui.MAudIn, $ui.BtnMAudRefresh, $ui.BtnMAudSave))
     $gbMir = New-Object System.Windows.Forms.GroupBox
     $gbMir.Text = 'Mirror output - these devices also play whatever the default output plays (when no profile sets its own list)'
-    $gbMir.Location = UiPt 12 160; $gbMir.Size = UiSz ($W - 24) 214; $gbMir.Anchor = 'Top,Left,Right'
+    $gbMir.Location = UiPt 12 160; $gbMir.Size = UiSz ($W - 24) 244; $gbMir.Anchor = 'Top,Left,Right'
     $ui.MirMainList = New-UiListView 12 24 ($W - 290) 140 @('Output device (tick to mirror)', 420, 'Extra delay (ms)', 110, 'Status', 260) $true
     $ui.MirMainList.Anchor = 'Top,Left,Right'
     $lmd = New-UiLabel 'Extra delay for selected (ms):' ($W - 266) 26 200 20 'Top,Right'
@@ -10050,14 +10281,20 @@ function Initialize-ManagerWindow {
     $ui.MirBuffer.DropDownStyle = 'DropDownList'; $ui.MirBuffer.Location = UiPt ($W - 266) 102; $ui.MirBuffer.Size = UiSz 220 24; $ui.MirBuffer.Anchor = 'Top,Right'
     foreach ($b in @('5 ms (lowest delay)', '10 ms (low)', '15 ms (recommended)', '25 ms (safe)', '40 ms (safest)')) { [void]$ui.MirBuffer.Items.Add($b) }
     $ui.BtnMirSave = New-UiButton 'Save mirroring' ($W - 266) 136 140 30 'Top,Right' $true
-    $ui.BtnFmtMatch = New-UiButton 'Match all device formats' 12 172 190 30
-    $ui.BtnFmtUndo = New-UiButton 'Undo format changes' 208 172 160 30
-    $ui.MirNote = New-UiLabel '' 380 176 ($W - 420) 20 'Top,Left,Right'
+    $ui.BtnFmtMatch = New-UiButton 'Match output formats' 12 172 170 30
+    $ui.BtnFmtMatchIn = New-UiButton 'Match input formats' 188 172 160 30
+    $ui.BtnFmtUndo = New-UiButton 'Undo format changes' 354 172 160 30
+    $ui.MirNote = New-UiLabel '' 526 176 ($W - 566) 20 'Top,Left,Right'
+    $ui.MirPauseChk = New-Object System.Windows.Forms.CheckBox
+    $ui.MirPauseChk.Text = 'Pause mirroring after'; $ui.MirPauseChk.Location = UiPt 14 212; $ui.MirPauseChk.AutoSize = $true
+    $ui.MirPauseSec = New-Object System.Windows.Forms.NumericUpDown
+    $ui.MirPauseSec.Minimum = 5; $ui.MirPauseSec.Maximum = 3600; $ui.MirPauseSec.Location = UiPt 176 210; $ui.MirPauseSec.Size = UiSz 70 24
+    $lmp = New-UiLabel 'seconds of silence (closes the streams so the PC can sleep; resumes when sound plays)' 252 213 ($W - 300) 20 'Top,Left,Right'
     $ui.MirNote.ForeColor = $script:Theme.Muted
-    $gbMir.Controls.AddRange(@($ui.MirMainList, $lmd, $ui.MirMainDelay, $lmb, $ui.MirBuffer, $ui.BtnMirSave, $ui.BtnFmtMatch, $ui.BtnFmtUndo, $ui.MirNote))
-    $lm3 = New-UiLabel 'Connected audio devices and where they are used' 12 382 600 20
+    $gbMir.Controls.AddRange(@($ui.MirMainList, $lmd, $ui.MirMainDelay, $lmb, $ui.MirBuffer, $ui.BtnMirSave, $ui.BtnFmtMatch, $ui.BtnFmtMatchIn, $ui.BtnFmtUndo, $ui.MirNote, $ui.MirPauseChk, $ui.MirPauseSec, $lmp))
+    $lm3 = New-UiLabel 'Connected audio devices and where they are used' 12 412 600 20
     $lm3.Font = $ui.FontBold
-    $ui.AudList = New-UiListView 12 404 ($W - 24) ($H - 416) @('Type', 80, 'Device', 380, 'Used by', 300, 'Mic hotkeys', 180)
+    $ui.AudList = New-UiListView 12 434 ($W - 24) ($H - 446) @('Type', 80, 'Device', 380, 'Used by', 300, 'Mic hotkeys', 180)
     $cAud.Controls.AddRange(@($gbMain, $gbMir, $lm3, $ui.AudList))
 
     # ================= Mic Hotkeys tab =================
@@ -10683,13 +10920,16 @@ function Register-ManagerEvents {
     $ui.BtnMirSave.Add_Click({
         $script:DefaultAudio.MirrorTargets = @(Get-MirrorListTargets $script:UI.MirMainList)
         $script:AppSettings.MirrorBufferMs = @(5, 10, 15, 25, 40)[[Math]::Max(0, $script:UI.MirBuffer.SelectedIndex)]
+        $script:AppSettings.MirrorPauseSec = if ($script:UI.MirPauseChk.Checked) { [int]$script:UI.MirPauseSec.Value } else { 0 }
         Save-Config
         Write-Log "Main mirror list saved: $((@($script:DefaultAudio.MirrorTargets | ForEach-Object { $_.Name })) -join ', ') (buffer $($script:AppSettings.MirrorBufferMs) ms)."
         Update-AudioMirror -Force
         Fill-MainAudio
         $script:UI.StatusText.Text = 'Mirroring saved.'
     })
-    $ui.BtnFmtMatch.Add_Click({ try { Invoke-MatchAudioFormats } catch { Write-Log "Match formats failed: $($_.Exception.Message)" }; Fill-MainAudio })
+    $ui.MirPauseChk.Add_CheckedChanged({ $script:UI.MirPauseSec.Enabled = $script:UI.MirPauseChk.Checked })
+    $ui.BtnFmtMatch.Add_Click({ try { Invoke-MatchAudioFormats -Kind 'Output' } catch { Write-Log "Match output formats failed: $($_.Exception.Message)" }; Fill-MainAudio })
+    $ui.BtnFmtMatchIn.Add_Click({ try { Invoke-MatchAudioFormats -Kind 'Input' } catch { Write-Log "Match input formats failed: $($_.Exception.Message)" }; Fill-MainAudio })
     $ui.BtnFmtUndo.Add_Click({ try { Undo-AudioFormats } catch { Write-Log "Undo formats failed: $($_.Exception.Message)" }; Fill-MainAudio })
     $ui.MirProfMode.Add_SelectedIndexChanged({
         $on = ($script:UI.MirProfMode.SelectedIndex -eq 2)
