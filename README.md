@@ -2,11 +2,9 @@
 
 <img src="RigSwitch.png" width="96" alt="RigSwitch icon">
 
-*Formerly **Controller Profile Monitor** (`ControllerProfileMonitor.ps1`).*
-
 A lightweight Windows system tray utility that automatically manages custom HID game controller profiles (such as VIRPIL, Simucube, or Heusinkveld setups), companion apps (such as **JoyToKey**, **SimHub**, or **VoiceAttack**), Windows default audio devices, and microphone hotkeys based on which trigger executables are running.
 
-**Current version: 8.3.1**
+**Current version: 8.6.0**
 
 ## Quick Start
 
@@ -27,17 +25,77 @@ Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Wind
 
 You can also download the `.ps1` manually and run it with the same `-File` command.
 
-## Renamed in 8.0: Controller Profile Monitor is now RigSwitch
+## Xbox pads, Bluetooth pairings and Steam Input on the Joystick IDs page (8.6)
 
-The app now handles much more than controllers: audio, mirroring, mic hotkeys, performance and joystick repair. So it has a new name and icon. Nothing changes in how it works.
+- **XInput:** Xbox-style controllers are read by most games through XInput, not DirectInput. When DirectInput can't see one but an XInput controller is connected, the row shows **OK - games see it through XInput (slot N)** instead of a red error. It's only flagged as not seen when no XInput controller is connected at all.
+- **Idle Bluetooth pairings:** when a controller is plugged in by USB, its Bluetooth pairing (a different PID, e.g. Elite Series 2 0B22 vs 0B00 on USB) shows as **Bluetooth pairing - idle while connected by USB** and isn't counted as a problem.
+- **Steam Input:** the Joystick IDs summary (when console-style pads are connected) and the Controller Test header show a Steam Input status line:
+  - whether Steam is running;
+  - whether Steam's **virtual pad** exists right now. Steam creates it while Steam Input is feeding a game, and that game then sees the virtual pad instead of the real one;
+  - which controller types have Steam Input turned on in Steam's settings.
 
-The first time 8.0 runs, it moves your existing setup over automatically:
-- **Settings:** profiles, settings, logs and backups are copied from `%LOCALAPPDATA%\RigSwitch` to `%LOCALAPPDATA%\RigSwitch`.
-- **Startup task:** the `ControllerProfileMonitor` task is replaced by a `RigSwitch` task.
-- **Desktop shortcut:** the **Controller Profile Monitor** shortcut is replaced by a **RigSwitch** shortcut with the new icon.
-- **Old folder:** kept as a backup, with a `MOVED TO RigSwitch.txt` note. Delete it whenever you like.
+  This can't prove that Steam is using one particular pad, because Steam doesn't hide the real controller from Windows, but the virtual pad is the clearest sign.
+- **Steam's virtual pad (28DE:11FF):** listed as such and never offered in profile controller lists. Disabling it would break Steam Input.
 
-Old copies that check for updates still find the new version, because it is also published under the old file name (see *Publishing a new version*). An old copy and RigSwitch can never run at the same time.
+## Hiding devices from profile lists (8.5.1)
+
+Some entries are never worth picking for a profile, for example Bluetooth plumbing such as "Bluetooth LE Device" or "Bluetooth LE Service". You can hide them:
+- **Devices tab:** select one or more devices and click **Hide from profiles** (or right-click > **Hide from profile lists**). Hidden devices stay on the Devices tab, greyed out and marked *hidden* in the Type column. Select them and click **Unhide** to bring them back.
+- **Profile Controllers page:** right-click an unticked device > **Hide from profile lists**. Right-click > **Unhide all hidden devices (N)** brings every hidden device back.
+- **What hiding does:** a hidden device no longer appears in any profile's controller list or controller picker. A device that a profile already uses stays visible in that profile, so you can untick it first.
+- **Copy instance ID:** this button moved to the Devices tab's right-click menu to make room.
+
+## Console and Bluetooth controllers (8.5)
+
+**Detection (Devices tab and profile controller lists):**
+- **Bluetooth:** Xbox, PlayStation (DualShock 4, DualSense, DualSense Edge), Switch Pro, 8BitDo and other controllers connected over Bluetooth are recognised. Their VID/PID is now read from Bluetooth device IDs, so naming, extra interfaces, Joystick IDs and ghost clean-up work for them.
+- **Wired and Xbox Wireless Adapter:** Xbox controllers on Microsoft's own drivers (XInput, not HID) are listed as game controllers. A profile can switch them on and off like any other controller.
+- **Names:** common controllers get their model name instead of "Wireless Controller" or "HID-compliant game controller".
+- **Connection:** the **Type** column shows how each controller is connected: USB, Bluetooth, Bluetooth LE, or USB/Wireless (XInput).
+
+**Controller Test:**
+- **Names:** PlayStation and Switch Pro buttons are labelled the console way (Cross, Circle, Square, Triangle, L1/R1, L2/R2, Create/Share, Options, PS, Touchpad, Mute; B/A/Y/X, ZL/ZR, Plus/Minus, Home, Capture).
+- **Connection and battery:** the device line shows the connection type, and for Xbox (XInput) controllers whether they're wired or the battery level.
+- **Xbox over Bluetooth:** these pads appear twice, once through XInput and once as a "(HID view)" entry, so the two can be told apart.
+
+**New tweaks (Tweaks tab, category Controllers):**
+- **Xbox button does not open Game Bar:** frees the guide button for games and Steam. Win+G still opens Game Bar.
+- **Keep Bluetooth and Xbox wireless adapters powered:** turns off Windows power saving on Bluetooth radios and Xbox Wireless Adapters, a common fix for wireless controllers that drop out or need re-pairing after idle or sleep. Revert restores each adapter's previous setting.
+
+## Extra interfaces per profile (8.4)
+
+Many controllers expose more than one HID interface under the same VID/PID, such as a dash's lights channel or a stick's vendor channel. The Devices tab lists these as indented **extra interface** rows. By default, a profile only switches the controllers you ticked, so their extra interfaces stay enabled even when the controller is off.
+
+On a profile's **Controllers** page, tick **Include their extra interfaces** (off by default) and click **Save controllers**:
+- **What it does:** each ticked controller's extra interfaces are turned off whenever the profile isn't active and on when it is. The note beside the option shows how many extra devices that covers.
+- **Devices tab:** the **Used by profiles** column shows those interfaces as *Profile (extra)*.
+- **Turning it off again:** the interfaces are switched back on and left to Windows.
+
+Interfaces are matched by VID/PID, the same way the Devices tab groups them. Two identical devices with the same VID/PID would share their extra interfaces.
+
+If a controller disappears from games when its extra interface is switched on (the Apex dash problem), keep **Settings > Fix joysticks hidden by a second interface on activation** ticked. It re-registers the joystick after the profile turns on.
+
+## Taskbar icon (8.3.2)
+
+RigSwitch now has its own taskbar identity, so its window shows the RigSwitch icon and name instead of PowerShell's, and isn't grouped with other PowerShell windows. Right-click the taskbar button and choose **Pin to taskbar** to get a RigSwitch button that starts the installed copy.
+
+## Dark mode (8.2)
+
+- **Turning it on:** click the moon/sun button in the header to switch between light and dark. In **Settings > Theme** you can also choose **Match Windows**, which follows your Windows app colour setting at startup. The default is Light.
+- **When it applies:** switching redraws the manager window straight away, on the same page and at the same size and position.
+- **What turns dark:** the title bar, header, sidebar, pages, lists (including column headers), text boxes, dropdowns, scrollbars, the Controller Test view and every RigSwitch dialog.
+- **What stays light:** standard Windows message boxes, tooltips and the tray menu.
+- **Profile editor:** its page row (Controllers, Triggers & Apps, Audio & Mic, Performance) is now a segmented bar that matches either theme.
+
+## New look in 8.1
+
+The manager window has been redesigned around the RigSwitch icon colours (kelly green into black since 8.3):
+- **Header:** a kelly-green-to-black gradient with the app icon, and rounded status badges (active profile, mic state).
+- **Sidebar:** a left sidebar replaces the row of tabs. Pages are grouped into **Overview**, **Set up**, **Troubleshoot** and **System**, each with an icon, and hovering an item explains the page.
+- **Buttons:** flat buttons; main actions are green, the rest white with a light border.
+- **Pages:** white pages with thin borders, also in every dialog.
+
+Nothing moved inside the pages, so every button and setting is where it was before.
 
 ## Features
 
@@ -60,6 +118,7 @@ Old copies that check for updates still find the new version, because it is also
 - **Auto-elevation and stealth:** Requests Administrator privileges automatically (required for PnP device control and the scheduled task) and hides the PowerShell console.
 - **Persistent startup:** Registers an elevated Scheduled Task (`RigSwitch`) that starts the app at logon without a UAC prompt.
 - **Safety:** Enforces single-instance execution. On exit it returns to the idle state and unmutes any inputs it was controlling (see [How It Works](#how-it-works)).
+
 
 ### First run
 
@@ -443,9 +502,8 @@ A **RigSwitch** shortcut is also created on your Desktop.
 ## Publishing a new version
 
 1. Raise `$script:AppVersion` near the top of the script (for example `6.0.0` → `6.1.0`).
-2. Commit it to the repository as `RigSwitch.ps1`. RigSwitch checks this file first.
-3. For now, also commit the same file as `ControllerProfileMonitor.ps1`. Copies from before the rename (7.1 and earlier) only check that name; when they update to 8.0 they migrate themselves. Once everyone has updated, you can stop updating the old file.
-4. Optionally commit `RigSwitch.png` (shown at the top of this README) and `RigSwitch.ico`. The app doesn't need them, because the icon is built in.
+2. Commit it to the repository as `RigSwitch.ps1`. Running copies compare against this file, so the file name must stay the same.
+3. Optionally commit `RigSwitch.png` (shown at the top of this README) and `RigSwitch.ico`. The app doesn't need them, because the icon is built in.
 
 ## Notes
 
