@@ -10,15 +10,10 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 ## Quick Start
 
-Open **PowerShell** (no need for administrator), paste this and press **Enter**. It downloads RigSwitch to `%LOCALAPPDATA%\RigSwitch`, then starts it:
+Open **PowerShell** (no need for administrator), paste this single line and press **Enter**. It downloads RigSwitch to `%LOCALAPPDATA%\RigSwitch`, then starts it:
 
 ```powershell
-$dir = Join-Path $env:LOCALAPPDATA 'RigSwitch'
-New-Item -ItemType Directory -Path $dir -Force | Out-Null
-$ps1 = Join-Path $dir 'RigSwitch.ps1'
-Invoke-WebRequest 'https://raw.githubusercontent.com/ranalli/RigSwitch/refs/heads/main/RigSwitch.ps1' -OutFile $ps1 -UseBasicParsing
-Unblock-File $ps1
-Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ps1`""
+$d = "$env:LOCALAPPDATA\RigSwitch"; $f = "$d\RigSwitch.ps1"; New-Item -ItemType Directory -Path $d -Force | Out-Null; Invoke-WebRequest 'https://raw.githubusercontent.com/ranalli/RigSwitch/refs/heads/main/RigSwitch.ps1' -OutFile $f -UseBasicParsing; Unblock-File $f; Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$f`""
 ```
 
 Accept the UAC prompt; RigSwitch needs administrator rights to switch devices.
