@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.7.4'
+$script:AppVersion  = '8.8.0'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -3671,6 +3671,7 @@ function ConvertTo-PttSettings($Raw, [bool]$IsProfile = $false) {
 $script:GlobalPtt = New-PttSettings -IsProfile $false
 
 # App-level settings (first-run flag, update preference)
+$script:DisplayLayouts = [System.Collections.ArrayList]::new()   # saved monitor arrangements (Displays page)
 $script:AppSettings = [pscustomobject]@{
     FirstRunDone      = $false
     AutoCheckUpdates  = $false
@@ -3680,7 +3681,8 @@ $script:AppSettings = [pscustomobject]@{
     MirrorBufferMs    = 15
     MirrorPauseSec    = 30
     Theme             = 'Light'   # Light, Dark or System (follow Windows)
-    HiddenDevices     = @()       # instance IDs kept out of the profile controller lists   # close mirror streams after this much silence so the PC can sleep (0 = never)
+    HiddenDevices     = @()       # instance IDs kept out of the profile controller lists
+    DefaultDisplayLayout = ''     # display layout used when no profile is active ('' = don't change)   # close mirror streams after this much silence so the PC can sleep (0 = never)
     AutoFixInterfaces = $true
     CacheCompiledHelpers = $true
     SafetyCheck15s    = $true
@@ -3742,6 +3744,7 @@ function New-ProfileObject([string]$Name) {
         Ptt                = (New-PttSettings -IsProfile $true)
         MirrorMode         = 'Main'   # Main = use the main mirror list, Off, Custom = MirrorTargets
         MirrorTargets      = @()
+        DisplayLayout      = ''         # '' = default layout, '(keep)' = don't change, else a saved layout name
         EnforceDeviceOrder = $false   # re-enable the controllers one by one, in DeviceIds order
         IncludeRelated     = $false   # also switch the controllers' extra interfaces (same VID/PID)
         DeviceOrderDelayMs = 750
@@ -3761,6 +3764,7 @@ function ConvertTo-ProfileObject($Raw) {
     $o.Ptt             = ConvertTo-PttSettings $Raw.Ptt $true
     if ($Raw.MirrorMode -in @('Main', 'Off', 'Custom')) { $o.MirrorMode = [string]$Raw.MirrorMode }
     $o.MirrorTargets   = @(ConvertTo-MirrorTargets $Raw.MirrorTargets)
+    if ($Raw.DisplayLayout) { $o.DisplayLayout = [string]$Raw.DisplayLayout }
     $o.EnforceDeviceOrder = [bool]$Raw.EnforceDeviceOrder
     $o.IncludeRelated  = [bool]$Raw.IncludeRelated
     if ($null -ne $Raw.DeviceOrderDelayMs) { $o.DeviceOrderDelayMs = [Math]::Max(100, [Math]::Min(5000, [int]$Raw.DeviceOrderDelayMs)) }
@@ -3852,6 +3856,7 @@ function Save-Config {
             GlobalPtt    = $script:GlobalPtt
             TweakBackups = $script:TweakBackups
             AudioFormatBackup = $script:AudioFormatBackup
+            DisplayLayouts = @($script:DisplayLayouts)
             ProfileStats = $script:ProfileStats
             PerfRestore  = $script:PerfState
             Profiles     = @($script:Profiles)
@@ -3879,6 +3884,7 @@ function Load-Config {
                 if ($null -ne $raw.Settings.AutoCheckUpdates) { $script:AppSettings.AutoCheckUpdates = [bool]$raw.Settings.AutoCheckUpdates }
                 if ($null -ne $raw.Settings.AutoUpdate) { $script:AppSettings.AutoUpdate = [bool]$raw.Settings.AutoUpdate }
                 if ($null -ne $raw.Settings.ShowNotifications) { $script:AppSettings.ShowNotifications = [bool]$raw.Settings.ShowNotifications }
+                if ($raw.Settings.DefaultDisplayLayout) { $script:AppSettings.DefaultDisplayLayout = [string]$raw.Settings.DefaultDisplayLayout }
                 if ($raw.Settings.HiddenDevices) { $script:AppSettings.HiddenDevices = @($raw.Settings.HiddenDevices | Where-Object { $_ } | ForEach-Object { [string]$_ }) }
                 if ($raw.Settings.Theme -in @('Light', 'Dark', 'System')) { $script:AppSettings.Theme = [string]$raw.Settings.Theme }
                 if ($null -ne $raw.Settings.MirrorPauseSec) { $script:AppSettings.MirrorPauseSec = [Math]::Max(0, [Math]::Min(3600, [int]$raw.Settings.MirrorPauseSec)) }
@@ -3916,6 +3922,10 @@ function Load-Config {
                     InputName     = [string]$raw.DefaultAudio.InputName
                     MirrorTargets = @(ConvertTo-MirrorTargets $raw.DefaultAudio.MirrorTargets)
                 }
+            }
+            if ($raw -and $raw.DisplayLayouts) {
+                $script:DisplayLayouts.Clear()
+                foreach ($l in @($raw.DisplayLayouts)) { if ($l.Name -and $l.Snapshot) { [void]$script:DisplayLayouts.Add([pscustomobject]@{ Name = [string]$l.Name; Snapshot = [string]$l.Snapshot; Signature = [string]$l.Signature; Summary = [string]$l.Summary }) } }
             }
             if ($raw -and $raw.AudioFormatBackup) {
                 foreach ($prop in $raw.AudioFormatBackup.PSObject.Properties) { $script:AudioFormatBackup[$prop.Name] = [string]$prop.Value }
@@ -6598,6 +6608,579 @@ function New-VrProfile {
     [void][System.Windows.Forms.MessageBox]::Show("Profile '$name' created. It turns on while SteamVR runs, switches to the headset's speakers and mic$(if (-not $v.AudioOut.Count) { ' (once you pick them on its Audio & Mic page)' }), and keeps USB ports awake.`n`nTick any controllers or apps it should use, then save.", $script:AppName)
 }
 
+# ---------- Displays ----------
+# Compiled separately from the other UI helpers, so a problem here can't affect anything else
+$script:DisplaySource = @'
+using System;
+using System.Runtime.InteropServices;
+namespace RigSwitchDisplay
+{
+    // ---------- Displays: Windows display configuration (CCD) and display modes ----------
+    [StructLayout(LayoutKind.Sequential)] public struct DLuid { public uint Low; public int High; }
+    [StructLayout(LayoutKind.Sequential)] public struct DRational { public uint Num; public uint Den; }
+    [StructLayout(LayoutKind.Sequential)] public struct DPathSource { public DLuid Adapter; public uint Id; public uint ModeIdx; public uint Status; }
+    [StructLayout(LayoutKind.Sequential)] public struct DPathTarget { public DLuid Adapter; public uint Id; public uint ModeIdx; public uint Tech; public uint Rotation; public uint Scaling; public DRational Refresh; public uint ScanLine; public int Available; public uint Status; }
+    [StructLayout(LayoutKind.Sequential)] public struct DPath { public DPathSource Source; public DPathTarget Target; public uint Flags; }
+    [StructLayout(LayoutKind.Explicit, Size = 64)] public struct DMode
+    {
+        [FieldOffset(0)] public uint Type;          // 1 source, 2 target, 3 desktop image
+        [FieldOffset(4)] public uint Id;
+        [FieldOffset(8)] public DLuid Adapter;
+        [FieldOffset(16)] public uint Width;        // source mode
+        [FieldOffset(20)] public uint Height;
+        [FieldOffset(24)] public uint PixelFormat;
+        [FieldOffset(28)] public int X;
+        [FieldOffset(32)] public int Y;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct DHeader { public uint Type; public uint Size; public DLuid Adapter; public uint Id; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DTargetName
+    {
+        public DHeader H; public uint Flags; public uint Tech; public ushort Mfg; public ushort Product; public uint Connector;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Friendly;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Path;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DSourceName { public DHeader H; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Gdi; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct DAdapterName { public DHeader H; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Path; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct DevMode
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        public short SpecVersion, DriverVersion, Size, DriverExtra; public int Fields;
+        public int PositionX, PositionY, Orientation, FixedOutput;
+        public short Color, Duplex, YResolution, TTOption, Collate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FormName;
+        public short LogPixels; public int BitsPerPel, PelsWidth, PelsHeight, DisplayFlags, Frequency;
+        public int ICMMethod, ICMIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
+    }
+
+    public class MonitorInfo
+    {
+        public uint AdapterLow; public int AdapterHigh; public uint TargetId; public uint SourceId;
+        public string Name = ""; public string DevicePath = ""; public string Connection = ""; public string Gdi = "";
+        public bool Active; public bool Primary; public int Width; public int Height; public double Hz; public int X; public int Y;
+        public string Key { get { return AdapterLow.ToString("X") + ":" + AdapterHigh.ToString("X") + ":" + TargetId; } }
+    }
+
+    public static class Displays
+    {
+        [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPaths, out uint numModes);
+        [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint numPaths, [Out] DPath[] paths, ref uint numModes, [Out] DMode[] modes, IntPtr topology);
+        [DllImport("user32.dll")] static extern int SetDisplayConfig(uint numPaths, [In] DPath[] paths, uint numModes, [In] DMode[] modes, uint flags);
+        [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DTargetName r);
+        [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DSourceName r);
+        [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DAdapterName r);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string device, int mode, ref DevMode dm);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsEx(string device, ref DevMode dm, IntPtr hwnd, uint flags, IntPtr param);
+
+        const uint QDC_ALL_PATHS = 1, QDC_ONLY_ACTIVE_PATHS = 2;
+        const uint SDC_TOPOLOGY_SUPPLIED = 0x10, SDC_USE_SUPPLIED = 0x20, SDC_APPLY = 0x80, SDC_SAVE = 0x200, SDC_ALLOW_CHANGES = 0x400;
+        const uint INVALID = 0xFFFFFFFF;
+        public static string LastError = "";
+
+        static void Query(uint flags, out DPath[] paths, out DMode[] modes)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                uint np, nm;
+                int r = GetDisplayConfigBufferSizes(flags, out np, out nm);
+                if (r != 0) throw new Exception("GetDisplayConfigBufferSizes failed (" + r + ")");
+                paths = new DPath[np]; modes = new DMode[nm];
+                r = QueryDisplayConfig(flags, ref np, paths, ref nm, modes, IntPtr.Zero);
+                if (r == 122 && attempt < 3) continue;   // changed in between: try again
+                if (r != 0) throw new Exception("QueryDisplayConfig failed (" + r + ")");
+                Array.Resize(ref paths, (int)np); Array.Resize(ref modes, (int)nm);
+                return;
+            }
+        }
+
+        static string TargetName(DLuid a, uint id, out string path, out uint tech)
+        {
+            DTargetName t = new DTargetName();
+            t.H.Type = 2; t.H.Size = (uint)Marshal.SizeOf(typeof(DTargetName)); t.H.Adapter = a; t.H.Id = id;
+            path = ""; tech = 0;
+            if (DisplayConfigGetDeviceInfo(ref t) != 0) return "";
+            path = t.Path ?? ""; tech = t.Tech;
+            return t.Friendly ?? "";
+        }
+        static string SourceGdi(DLuid a, uint id)
+        {
+            DSourceName s = new DSourceName();
+            s.H.Type = 1; s.H.Size = (uint)Marshal.SizeOf(typeof(DSourceName)); s.H.Adapter = a; s.H.Id = id;
+            return DisplayConfigGetDeviceInfo(ref s) == 0 ? (s.Gdi ?? "") : "";
+        }
+        static string AdapterPath(DLuid a)
+        {
+            DAdapterName n = new DAdapterName();
+            n.H.Type = 4; n.H.Size = (uint)Marshal.SizeOf(typeof(DAdapterName)); n.H.Adapter = a;
+            return DisplayConfigGetDeviceInfo(ref n) == 0 ? (n.Path ?? "") : "";
+        }
+        static string TechName(uint t)
+        {
+            switch (t)
+            {
+                case 0: return "VGA"; case 4: return "DVI"; case 5: return "HDMI"; case 6: return "LVDS"; case 10: return "DisplayPort";
+                case 11: return "DisplayPort (embedded)"; case 12: return "USB-C / DisplayPort"; case 13: return "Laptop panel"; case 15: return "Miracast";
+                case 0x80000000: return "Internal";
+                default: return "Other";
+            }
+        }
+        static bool Same(DLuid a, DLuid b) { return a.Low == b.Low && a.High == b.High; }
+
+        // Every connected monitor, on or off
+        public static MonitorInfo[] GetMonitors()
+        {
+            DPath[] paths; DMode[] modes;
+            Query(QDC_ALL_PATHS, out paths, out modes);
+            System.Collections.Generic.List<MonitorInfo> list = new System.Collections.Generic.List<MonitorInfo>();
+            System.Collections.Generic.Dictionary<string, MonitorInfo> byKey = new System.Collections.Generic.Dictionary<string, MonitorInfo>();
+            foreach (DPath p in paths)
+            {
+                if (p.Target.Available == 0) continue;
+                string key = p.Target.Adapter.Low.ToString("X") + ":" + p.Target.Adapter.High.ToString("X") + ":" + p.Target.Id;
+                MonitorInfo m;
+                if (!byKey.TryGetValue(key, out m))
+                {
+                    m = new MonitorInfo();
+                    m.AdapterLow = p.Target.Adapter.Low; m.AdapterHigh = p.Target.Adapter.High; m.TargetId = p.Target.Id;
+                    string dp; uint tech;
+                    m.Name = TargetName(p.Target.Adapter, p.Target.Id, out dp, out tech);
+                    m.DevicePath = dp; m.Connection = TechName(tech);
+                    if (m.Name.Length == 0) m.Name = "Display " + p.Target.Id;
+                    byKey[key] = m; list.Add(m);
+                }
+                if ((p.Flags & 1) != 0 && !m.Active)
+                {
+                    m.Active = true; m.SourceId = p.Source.Id;
+                    m.Gdi = SourceGdi(p.Source.Adapter, p.Source.Id);
+                    if (p.Target.Refresh.Den != 0) m.Hz = Math.Round((double)p.Target.Refresh.Num / p.Target.Refresh.Den, 2);
+                    if (p.Source.ModeIdx != INVALID && p.Source.ModeIdx < modes.Length)
+                    {
+                        DMode sm = modes[p.Source.ModeIdx];
+                        m.Width = (int)sm.Width; m.Height = (int)sm.Height; m.X = sm.X; m.Y = sm.Y;
+                        m.Primary = (sm.X == 0 && sm.Y == 0);
+                    }
+                }
+            }
+            return list.ToArray();
+        }
+
+        static byte[] ToBytes<T>(T[] arr) where T : struct
+        {
+            int sz = Marshal.SizeOf(typeof(T));
+            byte[] b = new byte[sz * arr.Length];
+            IntPtr p = Marshal.AllocHGlobal(sz);
+            try
+            {
+                for (int i = 0; i < arr.Length; i++) { Marshal.StructureToPtr(arr[i], p, false); Marshal.Copy(p, b, i * sz, sz); }
+            }
+            finally { Marshal.FreeHGlobal(p); }
+            return b;
+        }
+        static T[] FromBytes<T>(byte[] b) where T : struct
+        {
+            int sz = Marshal.SizeOf(typeof(T));
+            T[] arr = new T[b.Length / sz];
+            IntPtr p = Marshal.AllocHGlobal(sz);
+            try
+            {
+                for (int i = 0; i < arr.Length; i++) { Marshal.Copy(b, i * sz, p, sz); arr[i] = (T)Marshal.PtrToStructure(p, typeof(T)); }
+            }
+            finally { Marshal.FreeHGlobal(p); }
+            return arr;
+        }
+
+        // The current arrangement (which monitors are on, positions, resolution, refresh) as text that can be saved
+        public static string Capture()
+        {
+            DPath[] paths; DMode[] modes;
+            Query(QDC_ONLY_ACTIVE_PATHS, out paths, out modes);
+            System.Text.StringBuilder map = new System.Text.StringBuilder();
+            System.Collections.Generic.HashSet<string> seen = new System.Collections.Generic.HashSet<string>();
+            foreach (DPath p in paths)
+            {
+                string k = p.Source.Adapter.Low + "," + p.Source.Adapter.High;
+                if (seen.Add(k)) map.Append(k).Append('=').Append(AdapterPath(p.Source.Adapter)).Append(';');
+            }
+            return "v1|" + Convert.ToBase64String(ToBytes(paths)) + "|" + Convert.ToBase64String(ToBytes(modes)) + "|" + map.ToString();
+        }
+
+        // Graphics-adapter IDs change between restarts: map the saved ones to today's by adapter device path
+        static DLuid Remap(DLuid old, System.Collections.Generic.Dictionary<string, string> oldPaths, System.Collections.Generic.Dictionary<string, DLuid> nowByPath, DLuid[] nowAll)
+        {
+            string k = old.Low + "," + old.High;
+            string path;
+            DLuid now;
+            if (oldPaths.TryGetValue(k, out path) && nowByPath.TryGetValue(path, out now)) return now;
+            if (nowAll.Length == 1) return nowAll[0];
+            return old;
+        }
+
+        public static int Apply(string snapshot)
+        {
+            LastError = "";
+            string[] parts = snapshot.Split('|');
+            if (parts.Length < 4 || parts[0] != "v1") { LastError = "Saved layout is not readable."; return -1; }
+            DPath[] paths = FromBytes<DPath>(Convert.FromBase64String(parts[1]));
+            DMode[] modes = FromBytes<DMode>(Convert.FromBase64String(parts[2]));
+            System.Collections.Generic.Dictionary<string, string> oldPaths = new System.Collections.Generic.Dictionary<string, string>();
+            foreach (string e in parts[3].Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int i = e.IndexOf('=');
+                if (i > 0) oldPaths[e.Substring(0, i)] = e.Substring(i + 1);
+            }
+            DPath[] all; DMode[] allModes;
+            Query(QDC_ALL_PATHS, out all, out allModes);
+            System.Collections.Generic.Dictionary<string, DLuid> nowByPath = new System.Collections.Generic.Dictionary<string, DLuid>(StringComparer.OrdinalIgnoreCase);
+            System.Collections.Generic.List<DLuid> nowList = new System.Collections.Generic.List<DLuid>();
+            foreach (DPath p in all)
+            {
+                bool dup = false;
+                foreach (DLuid l in nowList) if (Same(l, p.Source.Adapter)) { dup = true; break; }
+                if (dup) continue;
+                nowList.Add(p.Source.Adapter);
+                string ap = AdapterPath(p.Source.Adapter);
+                if (ap.Length > 0) nowByPath[ap] = p.Source.Adapter;
+            }
+            DLuid[] nowAll = nowList.ToArray();
+            for (int i = 0; i < paths.Length; i++)
+            {
+                paths[i].Source.Adapter = Remap(paths[i].Source.Adapter, oldPaths, nowByPath, nowAll);
+                paths[i].Target.Adapter = Remap(paths[i].Target.Adapter, oldPaths, nowByPath, nowAll);
+            }
+            for (int i = 0; i < modes.Length; i++) modes[i].Adapter = Remap(modes[i].Adapter, oldPaths, nowByPath, nowAll);
+            int r = SetDisplayConfig((uint)paths.Length, paths, (uint)modes.Length, modes, SDC_APPLY | SDC_USE_SUPPLIED | SDC_SAVE | SDC_ALLOW_CHANGES);
+            if (r == 0) return 0;
+            // Fallback: the same monitors, letting Windows pick their modes
+            for (int i = 0; i < paths.Length; i++) { paths[i].Source.ModeIdx = INVALID; paths[i].Target.ModeIdx = INVALID; }
+            int r2 = SetDisplayConfig((uint)paths.Length, paths, 0, null, SDC_APPLY | SDC_USE_SUPPLIED | SDC_SAVE | SDC_ALLOW_CHANGES);
+            if (r2 != 0) LastError = "Windows refused the layout (" + r + ", " + r2 + "). A monitor in it may be unplugged or switched off.";
+            else LastError = "Applied with Windows-chosen resolutions (the exact modes were refused: " + r + ").";
+            return r2;
+        }
+
+        static bool IsTarget(DPath p, uint aLow, int aHigh, uint targetId) { return p.Target.Adapter.Low == aLow && p.Target.Adapter.High == aHigh && p.Target.Id == targetId; }
+
+        // Keeps only the modes the paths use, renumbered
+        static void Compact(DPath[] paths, DMode[] modes, out DMode[] outModes)
+        {
+            System.Collections.Generic.List<DMode> list = new System.Collections.Generic.List<DMode>();
+            for (int i = 0; i < paths.Length; i++)
+            {
+                if (paths[i].Source.ModeIdx != INVALID && paths[i].Source.ModeIdx < modes.Length) { list.Add(modes[paths[i].Source.ModeIdx]); paths[i].Source.ModeIdx = (uint)(list.Count - 1); }
+                if (paths[i].Target.ModeIdx != INVALID && paths[i].Target.ModeIdx < modes.Length) { list.Add(modes[paths[i].Target.ModeIdx]); paths[i].Target.ModeIdx = (uint)(list.Count - 1); }
+            }
+            outModes = list.ToArray();
+        }
+
+        public static int SetActive(uint aLow, int aHigh, uint targetId, bool on)
+        {
+            LastError = "";
+            DPath[] act; DMode[] am;
+            Query(QDC_ONLY_ACTIVE_PATHS, out act, out am);
+            System.Collections.Generic.List<DPath> keep = new System.Collections.Generic.List<DPath>();
+            bool already = false;
+            foreach (DPath p in act) { if (IsTarget(p, aLow, aHigh, targetId)) { already = true; if (!on) continue; } keep.Add(p); }
+            if (on && already) return 0;
+            if (!on && !already) return 0;
+            if (!on && keep.Count == 0) { LastError = "At least one monitor has to stay on."; return -1; }
+            if (on)
+            {
+                DPath[] all; DMode[] allModes;
+                Query(QDC_ALL_PATHS, out all, out allModes);
+                bool found = false;
+                foreach (DPath p in all)
+                {
+                    if (!IsTarget(p, aLow, aHigh, targetId) || p.Target.Available == 0) continue;
+                    bool used = false;
+                    foreach (DPath k in keep) if (Same(k.Source.Adapter, p.Source.Adapter) && k.Source.Id == p.Source.Id) { used = true; break; }
+                    if (used) continue;
+                    DPath n = p;
+                    n.Flags |= 1; n.Source.ModeIdx = INVALID; n.Target.ModeIdx = INVALID;
+                    keep.Add(n); found = true; break;
+                }
+                if (!found) { LastError = "No free output for that monitor on its graphics card."; return -1; }
+            }
+            DPath[] np = keep.ToArray();
+            DMode[] nm;
+            Compact(np, am, out nm);
+            int r = SetDisplayConfig((uint)np.Length, np, (uint)nm.Length, nm, SDC_APPLY | SDC_USE_SUPPLIED | SDC_SAVE | SDC_ALLOW_CHANGES);
+            if (r != 0)
+            {
+                for (int i = 0; i < np.Length; i++) { np[i].Source.ModeIdx = INVALID; np[i].Target.ModeIdx = INVALID; }
+                r = SetDisplayConfig((uint)np.Length, np, 0, null, SDC_APPLY | SDC_USE_SUPPLIED | SDC_SAVE | SDC_ALLOW_CHANGES);
+                if (r != 0) LastError = "Windows refused the change (" + r + ").";
+            }
+            return r;
+        }
+
+        // Primary = the monitor at desktop position 0,0: move every monitor so the chosen one lands there
+        public static int SetPrimary(uint aLow, int aHigh, uint targetId)
+        {
+            LastError = "";
+            DPath[] act; DMode[] am;
+            Query(QDC_ONLY_ACTIVE_PATHS, out act, out am);
+            int dx = 0, dy = 0; bool found = false;
+            foreach (DPath p in act)
+            {
+                if (!IsTarget(p, aLow, aHigh, targetId) || p.Source.ModeIdx == INVALID) continue;
+                dx = am[p.Source.ModeIdx].X; dy = am[p.Source.ModeIdx].Y; found = true; break;
+            }
+            if (!found) { LastError = "That monitor is off; turn it on first."; return -1; }
+            if (dx == 0 && dy == 0) return 0;
+            for (int i = 0; i < am.Length; i++) { if (am[i].Type == 1) { am[i].X -= dx; am[i].Y -= dy; } }
+            int r = SetDisplayConfig((uint)act.Length, act, (uint)am.Length, am, SDC_APPLY | SDC_USE_SUPPLIED | SDC_SAVE | SDC_ALLOW_CHANGES);
+            if (r != 0) LastError = "Windows refused the change (" + r + ").";
+            return r;
+        }
+
+        // Resolutions and refresh rates a monitor supports: "width x height @ hz" (32-bit modes only)
+        public static string[] GetModes(string gdi)
+        {
+            System.Collections.Generic.List<string> list = new System.Collections.Generic.List<string>();
+            DevMode dm = new DevMode(); dm.Size = (short)Marshal.SizeOf(typeof(DevMode));
+            for (int i = 0; EnumDisplaySettings(gdi, i, ref dm); i++)
+            {
+                if (dm.BitsPerPel != 32) continue;
+                string s = dm.PelsWidth + "x" + dm.PelsHeight + "@" + dm.Frequency;
+                if (!list.Contains(s)) list.Add(s);
+            }
+            return list.ToArray();
+        }
+
+        public static int SetMode(string gdi, int width, int height, int hz)
+        {
+            LastError = "";
+            DevMode dm = new DevMode(); dm.Size = (short)Marshal.SizeOf(typeof(DevMode));
+            if (!EnumDisplaySettings(gdi, -1, ref dm)) { LastError = "Could not read the current mode."; return -1; }
+            dm.PelsWidth = width; dm.PelsHeight = height; dm.Frequency = hz;
+            dm.Fields = 0x80000 | 0x100000 | 0x400000;   // width, height, frequency
+            int r = ChangeDisplaySettingsEx(gdi, ref dm, IntPtr.Zero, 1, IntPtr.Zero);   // CDS_UPDATEREGISTRY
+            if (r != 0) LastError = "Windows refused the mode (" + r + ").";
+            return r;
+        }
+    }
+
+}
+'@
+$script:DisplayOk = $false
+try { [void](Import-CachedType 'Displays' $script:DisplaySource @() 'RigSwitchDisplay.Displays'); $script:DisplayOk = $true }
+catch { $script:DisplayError = $_.Exception.Message; Write-Log "Display control unavailable: $($script:DisplayError)" }
+
+# $script:DisplayLayouts (saved arrangements: Name, Snapshot, Signature, Summary) is created next to the other settings
+
+function Get-Monitors {
+    if (-not $script:DisplayOk) { return @() }
+    try { return @([RigSwitchDisplay.Displays]::GetMonitors()) } catch { Write-Log "Reading monitors failed: $($_.Exception.Message)"; return @() }
+}
+
+# Which monitors are on, where, and at what mode: used to skip re-applying a layout that's already in place
+function Get-DisplaySignature($Monitors = $null) {
+    if ($null -eq $Monitors) { $Monitors = Get-Monitors }
+    return ((@($Monitors | Where-Object { $_.Active } | ForEach-Object { "$($_.DevicePath)|$($_.Width)x$($_.Height)@$([Math]::Round($_.Hz))|$($_.X),$($_.Y)" }) | Sort-Object) -join ';')
+}
+
+function Get-DisplaySummary($Monitors) {
+    $on = @($Monitors | Where-Object { $_.Active } | Sort-Object X, Y)
+    $off = @($Monitors | Where-Object { -not $_.Active })
+    $txt = (@($on | ForEach-Object { "$($_.Name)$(if ($_.Primary) { ' (primary)' }) $($_.Width)x$($_.Height) $([Math]::Round($_.Hz)) Hz" })) -join ', '
+    if ($off.Count) { $txt += "  |  off: $((@($off | ForEach-Object { $_.Name })) -join ', ')" }
+    return $txt
+}
+
+function Find-DisplayLayout([string]$Name) {
+    return @($script:DisplayLayouts | Where-Object { $_.Name -eq $Name } | Select-Object -First 1)[0]
+}
+
+function Save-CurrentDisplayLayout([string]$Name) {
+    $snap = [RigSwitchDisplay.Displays]::Capture()
+    $mons = Get-Monitors
+    $obj = [pscustomobject]@{ Name = $Name; Snapshot = $snap; Signature = (Get-DisplaySignature $mons); Summary = (Get-DisplaySummary $mons) }
+    $old = Find-DisplayLayout $Name
+    if ($old) { [void]$script:DisplayLayouts.Remove($old) }
+    [void]$script:DisplayLayouts.Add($obj)
+    Save-Config
+    Write-Log "Display layout '$Name' saved: $($obj.Summary)"
+    return $obj
+}
+
+# Applies a saved layout; returns $true when Windows accepted it
+function Invoke-DisplayLayout($Layout, [switch]$Quiet) {
+    if (-not $script:DisplayOk -or -not $Layout) { return $false }
+    if ((Get-DisplaySignature) -eq $Layout.Signature) { if (-not $Quiet) { Write-Log "Display layout '$($Layout.Name)' is already in place." 'Debug' }; return $true }
+    $r = -1
+    try { $r = [RigSwitchDisplay.Displays]::Apply([string]$Layout.Snapshot) } catch { Write-Log "Display layout '$($Layout.Name)' failed: $($_.Exception.Message)"; return $false }
+    $msg = [RigSwitchDisplay.Displays]::LastError
+    if ($r -eq 0) { Write-Log "Display layout '$($Layout.Name)' applied.$(if ($msg) { " $msg" })"; return $true }
+    Write-Log "Display layout '$($Layout.Name)' not applied: $msg"
+    return $false
+}
+
+# Profile -> layout. '' = the default layout, '(keep)' = leave the displays alone
+function Set-DisplayForProfile($ProfileObj) {
+    if (-not $script:DisplayOk) { return }
+    $name = if ($ProfileObj) { [string]$ProfileObj.DisplayLayout } else { '' }
+    if ($name -eq '(keep)') { return }
+    if (-not $name) { $name = [string]$script:AppSettings.DefaultDisplayLayout }
+    if (-not $name) { return }
+    $l = Find-DisplayLayout $name
+    if (-not $l) { Write-Log "Display layout '$name' was not found (deleted?)."; return }
+    [void](Invoke-DisplayLayout $l)
+}
+
+# After a manual change: keep it, or go back automatically after 15 s (in case the screen went black)
+function Confirm-DisplayChange([string]$Previous, [string]$What) {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = "$($script:AppName) - Keep display settings?"; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.StartPosition = 'CenterScreen'; $f.TopMost = $true; $f.ClientSize = New-Object System.Drawing.Size(420, 130)
+    $lbl = New-Object System.Windows.Forms.Label; $lbl.UseMnemonic = $false; $lbl.Location = New-Object System.Drawing.Point(14, 14); $lbl.Size = New-Object System.Drawing.Size(392, 60)
+    $keep = New-Object System.Windows.Forms.Button; $keep.Text = 'Keep'; $keep.DialogResult = 'OK'; $keep.Location = New-Object System.Drawing.Point(222, 86); $keep.Size = New-Object System.Drawing.Size(90, 30)
+    $rev = New-Object System.Windows.Forms.Button; $rev.Text = 'Revert'; $rev.DialogResult = 'Cancel'; $rev.Location = New-Object System.Drawing.Point(318, 86); $rev.Size = New-Object System.Drawing.Size(90, 30)
+    $f.Controls.AddRange(@($lbl, $keep, $rev)); $f.AcceptButton = $keep; $f.CancelButton = $rev
+    $script:DispCountdown = 15
+    $lbl.Text = "$What`nKeep these display settings? Going back in $($script:DispCountdown) s."
+    $t = New-Object System.Windows.Forms.Timer; $t.Interval = 1000
+    $script:DispConfirm = @{ Form = $f; Label = $lbl; What = $What }
+    $t.Add_Tick({
+        $script:DispCountdown--
+        $c = $script:DispConfirm
+        if ($script:DispCountdown -le 0) { $c.Form.DialogResult = 'Cancel'; $c.Form.Close() }
+        else { $c.Label.Text = "$($c.What)`nKeep these display settings? Going back in $($script:DispCountdown) s." }
+    })
+    try { Set-ModernStyle $f } catch { }
+    $t.Start()
+    $res = $f.ShowDialog()
+    $t.Stop(); $t.Dispose(); $f.Dispose()
+    if ($res -ne 'OK' -and $Previous) {
+        try { [void][RigSwitchDisplay.Displays]::Apply($Previous); Write-Log 'Display change reverted.' } catch { }
+        return $false
+    }
+    return $true
+}
+
+# Runs one manual display change with the keep/revert safety net
+function Invoke-DisplayChange([scriptblock]$Change, [string]$What) {
+    if (-not $script:DisplayOk) { return }
+    $prev = $null
+    try { $prev = [RigSwitchDisplay.Displays]::Capture() } catch { }
+    $r = & $Change
+    if ($r -ne 0) {
+        [void][System.Windows.Forms.MessageBox]::Show("$What`n`n$([RigSwitchDisplay.Displays]::LastError)", "$($script:AppName) - Displays")
+        Fill-DisplayPage
+        return
+    }
+    Start-Sleep -Milliseconds 800
+    [void](Confirm-DisplayChange $prev $What)
+    Write-Log "Display change: $What"
+    Fill-DisplayPage
+}
+
+function Get-SelectedMonitor {
+    $ui = $script:UI
+    if (-not $ui -or $ui.DispList.SelectedItems.Count -eq 0) { return $null }
+    return $ui.DispList.SelectedItems[0].Tag
+}
+
+function Fill-DisplayPage {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.DispList) { return }
+    if (-not $script:DisplayOk) { $ui.DispNote.Text = "Display control couldn't be loaded: $($script:DisplayError)"; return }
+    $keep = $null
+    $sel = Get-SelectedMonitor
+    if ($sel) { $keep = $sel.Key }
+    $mons = @(Get-Monitors | Sort-Object @{ Expression = { -not $_.Active } }, X, Y, Name)
+    $lv = $ui.DispList
+    $lv.BeginUpdate()
+    try {
+        $lv.Items.Clear()
+        foreach ($m in $mons) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$m.Name)
+            [void]$it.SubItems.Add([string]$m.Connection)
+            [void]$it.SubItems.Add($(if ($m.Active) { 'On' } else { 'Off' }))
+            [void]$it.SubItems.Add($(if ($m.Primary) { 'Primary' } else { '' }))
+            [void]$it.SubItems.Add($(if ($m.Active) { "$($m.Width) x $($m.Height)" } else { '' }))
+            [void]$it.SubItems.Add($(if ($m.Active) { "$($m.Hz) Hz" } else { '' }))
+            [void]$it.SubItems.Add($(if ($m.Active) { "$($m.X), $($m.Y)" } else { '' }))
+            [void]$it.SubItems.Add([string]$m.Gdi)
+            $it.Tag = $m
+            $it.UseItemStyleForSubItems = $false
+            $it.SubItems[2].ForeColor = if ($m.Active) { $script:Theme.Ok } else { $script:Theme.Muted }
+            if ($m.Primary) { $it.SubItems[3].ForeColor = $script:Theme.Accent2Text }
+            [void]$lv.Items.Add($it)
+            if ($keep -and $m.Key -eq $keep) { $it.Selected = $true }
+        }
+    } finally { $lv.EndUpdate() }
+    $ui.DispNote.Text = "$(@($mons | Where-Object { $_.Active }).Count) of $($mons.Count) connected monitor(s) on. Every change asks you to keep it and goes back by itself after 15 s if you can't see the screen."
+    Update-DisplayButtons
+    Fill-DisplayLayouts
+}
+
+function Update-DisplayButtons {
+    $ui = $script:UI
+    $m = Get-SelectedMonitor
+    $ui.BtnDispOn.Enabled = [bool]($m -and -not $m.Active)
+    $ui.BtnDispOff.Enabled = [bool]($m -and $m.Active)
+    $ui.BtnDispPrimary.Enabled = [bool]($m -and $m.Active -and -not $m.Primary)
+    $ui.DispMode.Items.Clear()
+    if ($m -and $m.Active -and $m.Gdi) {
+        $modes = @()
+        try { $modes = @([RigSwitchDisplay.Displays]::GetModes($m.Gdi)) } catch { }
+        $parsed = @($modes | ForEach-Object { $p = $_ -split '[x@]'; [pscustomobject]@{ W = [int]$p[0]; H = [int]$p[1]; Hz = [int]$p[2]; Text = "$($p[0]) x $($p[1])  @ $($p[2]) Hz" } } | Sort-Object @{ Expression = { $_.W * $_.H }; Descending = $true }, @{ Expression = { $_.Hz }; Descending = $true })
+        $ui.DispModes = $parsed
+        foreach ($x in $parsed) { [void]$ui.DispMode.Items.Add($x.Text) }
+        $cur = [Array]::FindIndex([object[]]$parsed, [Predicate[object]]{ param($x) $x.W -eq $m.Width -and $x.H -eq $m.Height -and $x.Hz -eq [int][Math]::Round($m.Hz) })
+        if ($cur -ge 0) { $ui.DispMode.SelectedIndex = $cur }
+    }
+    Set-UiEnabled $ui.DispMode ([bool]($m -and $m.Active))
+    $ui.BtnDispMode.Enabled = [bool]($m -and $m.Active)
+}
+
+function Fill-DisplayLayouts {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.DispLayouts) { return }
+    $sig = Get-DisplaySignature
+    $lv = $ui.DispLayouts
+    $lv.BeginUpdate()
+    try {
+        $lv.Items.Clear()
+        foreach ($l in $script:DisplayLayouts) {
+            $users = @($script:Profiles | Where-Object { $_.DisplayLayout -eq $l.Name } | ForEach-Object { $_.Name })
+            if ($script:AppSettings.DefaultDisplayLayout -eq $l.Name) { $users = @('(default)') + $users }
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$l.Name)
+            [void]$it.SubItems.Add($(if ($l.Signature -eq $sig) { 'current' } else { '' }))
+            [void]$it.SubItems.Add(($users -join ', '))
+            [void]$it.SubItems.Add([string]$l.Summary)
+            $it.Tag = $l
+            [void]$lv.Items.Add($it)
+        }
+    } finally { $lv.EndUpdate() }
+    $ui.DispDefault.Items.Clear()
+    [void]$ui.DispDefault.Items.Add("Don't change")
+    foreach ($l in $script:DisplayLayouts) { [void]$ui.DispDefault.Items.Add([string]$l.Name) }
+    $i = $ui.DispDefault.Items.IndexOf([string]$script:AppSettings.DefaultDisplayLayout)
+    $ui.DispSuppress = $true
+    $ui.DispDefault.SelectedIndex = [Math]::Max(0, $i)
+    $ui.DispSuppress = $false
+}
+
+function Get-SelectedDisplayLayout {
+    $ui = $script:UI
+    if ($ui.DispLayouts.SelectedItems.Count -eq 0) { return $null }
+    return $ui.DispLayouts.SelectedItems[0].Tag
+}
+
+# Profile editor: layout choice list
+function Fill-ProfileDisplay($p) {
+    $ui = $script:UI
+    if (-not $ui.PDispLayout) { return }
+    $ui.PDispLayout.Items.Clear()
+    [void]$ui.PDispLayout.Items.Add('Use the default layout (Displays page)')
+    [void]$ui.PDispLayout.Items.Add("Don't change displays")
+    foreach ($l in $script:DisplayLayouts) { [void]$ui.PDispLayout.Items.Add([string]$l.Name) }
+    $v = if ($p) { [string]$p.DisplayLayout } else { '' }
+    $ui.PDispLayout.SelectedIndex = if (-not $v) { 0 } elseif ($v -eq '(keep)') { 1 } else { [Math]::Max(0, $ui.PDispLayout.Items.IndexOf($v)) }
+    $l = if ($v -and $v -ne '(keep)') { Find-DisplayLayout $v } else { $null }
+    $ui.PDispInfo.Text = if ($l) { "Monitors: $($l.Summary)" } elseif (-not $script:DisplayLayouts.Count) { 'No layouts saved yet. Arrange your monitors, then save the layout on the Displays page.' } else { '' }
+}
+
 # ---------- XInput and Steam Input awareness ----------
 # Xbox-style pads are read by most games through XInput, not DirectInput: check XInput before calling one "not seen"
 function Get-XInputSlots {
@@ -7786,6 +8369,9 @@ function Apply-ProfileState([string]$TargetProfileName, [bool]$ForceReapply = $f
 
     # Switch Windows default audio devices (profile devices, or the main default when no profile is active)
     Set-AudioForProfile $nextProfile
+
+    # Switch monitors to the profile's display layout (or the default layout)
+    try { Set-DisplayForProfile $nextProfile } catch { Write-Log "Display switch error: $($_.Exception.Message)" }
 
     # Switch push-to-talk to this profile's settings (custom / off / global)
     Update-PttEngine
@@ -9063,7 +9649,7 @@ function New-NavSidebar($Ui, $Tabs, [int]$Height) {
 
     $entries = @(
         @{ H = 'OVERVIEW' }, @{ N = 'Dashboard'; G = 0xE80F },
-        @{ H = 'SET UP' }, @{ N = 'Profiles'; G = 0xE716 }, @{ N = 'Devices'; G = 0xE772 }, @{ N = 'Audio'; G = 0xE767 }, @{ N = 'Mic'; G = 0xE720 }, @{ N = 'Input'; G = 0xE765 }, @{ N = 'VR'; G = 0xE7F6 },
+        @{ H = 'SET UP' }, @{ N = 'Profiles'; G = 0xE716 }, @{ N = 'Devices'; G = 0xE772 }, @{ N = 'Audio'; G = 0xE767 }, @{ N = 'Mic'; G = 0xE720 }, @{ N = 'Disp'; G = 0xE7F4 }, @{ N = 'Input'; G = 0xE765 }, @{ N = 'VR'; G = 0xE7F6 },
         @{ H = 'TROUBLESHOOT' }, @{ N = 'Test'; G = 0xE7FC }, @{ N = 'Ids'; G = 0xE8EC }, @{ N = 'Usb'; G = 0xE88E },
         @{ H = 'SYSTEM' }, @{ N = 'Tweaks'; G = 0xE945 }, @{ N = 'Log'; G = 0xE8A5 }
     )
@@ -9074,18 +9660,18 @@ function New-NavSidebar($Ui, $Tabs, [int]$Height) {
             $h = New-UiLabel $en.H 22 ($y + 6) 180 18
             $h.Font = $Ui.FontSmall; $h.ForeColor = $script:Theme.Muted
             $nav.Controls.Add($h)
-            $y += 28
+            $y += 26
             continue
         }
         $pg = $Tabs.TabPages[$en.N]
         if (-not $pg) { continue }
         $item = New-Object System.Windows.Forms.Panel
-        $item.Location = UiPt 10 $y; $item.Size = UiSz 192 36; $item.Cursor = [System.Windows.Forms.Cursors]::Hand; $item.Tag = $en.N
+        $item.Location = UiPt 10 $y; $item.Size = UiSz 192 32; $item.Cursor = [System.Windows.Forms.Cursors]::Hand; $item.Tag = $en.N
         $bar = New-Object System.Windows.Forms.Panel
-        $bar.Location = UiPt 0 8; $bar.Size = UiSz 3 20; $bar.BackColor = $script:Theme.Side; $bar.Tag = $en.N
-        $gl = New-UiLabel $(if ($hasMdl) { [string][char]$en.G } else { [string][char]0x2022 }) 10 0 26 36
+        $bar.Location = UiPt 0 6; $bar.Size = UiSz 3 20; $bar.BackColor = $script:Theme.Side; $bar.Tag = $en.N
+        $gl = New-UiLabel $(if ($hasMdl) { [string][char]$en.G } else { [string][char]0x2022 }) 10 0 26 32
         $gl.Font = $glyphFont; $gl.TextAlign = 'MiddleCenter'; $gl.ForeColor = $script:Theme.Muted; $gl.Tag = $en.N; $gl.Cursor = $item.Cursor
-        $tx = New-UiLabel $pg.Text 42 0 146 36
+        $tx = New-UiLabel $pg.Text 42 0 146 32
         $tx.Font = $navFont; $tx.TextAlign = 'MiddleLeft'; $tx.ForeColor = $script:Theme.Text; $tx.Tag = $en.N; $tx.Cursor = $item.Cursor
         $item.Controls.AddRange(@($bar, $gl, $tx))
         foreach ($c in @($item, $bar, $gl, $tx)) {
@@ -9096,7 +9682,7 @@ function New-NavSidebar($Ui, $Tabs, [int]$Height) {
         }
         $nav.Controls.Add($item)
         $Ui.NavItems[$en.N] = @{ Panel = $item; Bar = $bar; Glyph = $gl; Text = $tx }
-        $y += 38
+        $y += 34
     }
     $ver = New-UiLabel "RigSwitch v$($script:AppVersion)" 22 ($Height - 30) 180 18 'Bottom,Left'
     $ver.Font = $Ui.FontSmall; $ver.ForeColor = $script:Theme.Muted
@@ -9352,6 +9938,7 @@ function Load-ProfileEditor {
 
     # Audio & mic
     Fill-ProfileAudio
+    Fill-ProfileDisplay $p
     $ui.MicSummary.Text = "Mic hotkeys for this profile: $(Get-PttProfileSummary $p)"
 
     # Performance
@@ -11412,6 +11999,10 @@ $script:UiTipText = [ordered]@{
     BtnVrRestart    = 'Closes SteamVR (vrmonitor, vrserver, compositor...) and starts it again: the usual fix when tracking or the headset gets stuck.'
     PerfWinKey      = 'Swallows the left and right Windows keys while the profile is active.'
     PerfPointer     = 'Pointer speed while this profile is active; put back when it ends.'
+    BtnDispSave     = 'Saves the monitors exactly as they are now (on/off, primary, positions, resolution, refresh rate) under a name, for profiles to use.'
+    BtnDispApply    = 'Switches the monitors to the selected layout. You get 15 seconds to keep it, otherwise it goes back.'
+    DispDefault     = 'The layout used when no profile is active (e.g. your desk monitors), and after a profile ends.'
+    BtnDispOff      = 'Turns the selected monitor off (removes it from the desktop; most monitors then go to standby).'
     BtnMirSave      = 'Saves the main mirror list, buffer and pause setting, and starts or updates mirroring.'
     MirPauseChk     = 'While mirroring is running its audio streams stop Windows from sleeping. With this on, once there has been no sound AND no keyboard, mouse or controller input for the set time, every stream is closed so the PC can sleep normally; the first sound brings mirroring back within about a tenth of a second. The display timeout is never affected either way.'
     MirPauseSec     = 'How many seconds of silence before mirroring pauses. Applies to every profile.'
@@ -11447,6 +12038,8 @@ $script:UiTabTips = @{
     Mic         = 'Push-to-talk, push-to-mute and toggle hotkeys for your microphones.'
     Tweaks      = 'Optional Windows gaming and network tweaks, each reversible.'
     Log         = 'What the app has been doing, for troubleshooting.'
+    Disp        = 'Turn monitors on or off, set the primary monitor, resolution and refresh rate, and save layouts for profiles.'
+    PDisp       = 'Which display layout (monitors on/off, primary, refresh rate) this profile uses while active.'
     Input       = 'Windows keyboard and mouse settings, connected keyboards and mice, and their vendor software (Wootility, G HUB...).'
     VR          = 'SteamVR and headset status, start or restart SteamVR, a one-click VR profile and VR stability tweaks.'
     Controllers = 'Which controllers this profile enables, and in what order.'
@@ -11570,7 +12163,8 @@ function Initialize-ManagerWindow {
     $pgLog  = New-Object System.Windows.Forms.TabPage('Log');             $pgLog.Name = 'Log'
     $pgKbm  = New-Object System.Windows.Forms.TabPage('Keyboard & Mouse'); $pgKbm.Name = 'Input'
     $pgVr   = New-Object System.Windows.Forms.TabPage('VR');              $pgVr.Name = 'VR'
-    foreach ($pg in @($pgDash, $pgProf, $pgDev, $pgTest, $pgIds, $pgUsb, $pgAud, $pgMic, $pgKbm, $pgVr, $pgTw, $pgLog)) { $pg.UseVisualStyleBackColor = $true; [void]$tabs.TabPages.Add($pg) }
+    $pgDisp = New-Object System.Windows.Forms.TabPage('Displays');        $pgDisp.Name = 'Disp'
+    foreach ($pg in @($pgDash, $pgProf, $pgDev, $pgTest, $pgIds, $pgUsb, $pgAud, $pgMic, $pgDisp, $pgKbm, $pgVr, $pgTw, $pgLog)) { $pg.UseVisualStyleBackColor = $true; [void]$tabs.TabPages.Add($pg) }
 
     $tabHost = New-Object System.Windows.Forms.Panel
     $tabHost.BackColor = $script:Theme.Page
@@ -11594,7 +12188,7 @@ function Initialize-ManagerWindow {
     $cIds = New-UiCanvas $W $H
     $cUsb = New-UiCanvas $W $H
     $cDash = New-UiCanvas $W $H
-    $cKbm = New-UiCanvas $W $H; $cVr = New-UiCanvas $W $H
+    $cKbm = New-UiCanvas $W $H; $cVr = New-UiCanvas $W $H; $cDisp = New-UiCanvas $W $H
 
     # ================= Dashboard tab =================
     $cw = [int](($W - 24 - 36) / 4)
@@ -11657,7 +12251,8 @@ function Initialize-ManagerWindow {
     $pa  = New-Object System.Windows.Forms.TabPage('Triggers & Apps');  $pa.Name = 'Apps'
     $pau = New-Object System.Windows.Forms.TabPage('Audio & Mic');      $pau.Name = 'AudioMic'
     $pp  = New-Object System.Windows.Forms.TabPage('Performance & input'); $pp.Name = 'Perf'
-    foreach ($pg in @($pc, $pa, $pau, $pp)) { $pg.UseVisualStyleBackColor = $true; [void]$pt.TabPages.Add($pg) }
+    $pdsp = New-Object System.Windows.Forms.TabPage('Displays');           $pdsp.Name = 'PDisp'
+    foreach ($pg in @($pc, $pa, $pau, $pdsp, $pp)) { $pg.UseVisualStyleBackColor = $true; [void]$pt.TabPages.Add($pg) }
     # Page row replaced by a segmented bar; the tab control sits in a host that trims its border
     $ptHost = New-Object System.Windows.Forms.Panel
     $ptHost.Location = UiPt 290 92; $ptHost.Size = UiSz 802 516; $ptHost.Anchor = 'Top,Bottom,Left,Right'
@@ -11667,7 +12262,7 @@ function Initialize-ManagerWindow {
     $segBar = New-SegmentBar $ui $pt 290 60 802
     $cProf.Controls.AddRange(@($ui.ProfileTitle, $ui.ProfileSub, $segBar, $ptHost))
     $PW = 794; $PH = 516
-    $cPc = New-UiCanvas $PW $PH; $cPau = New-UiCanvas $PW $PH; $cPp = New-UiCanvas $PW $PH
+    $cPc = New-UiCanvas $PW $PH; $cPau = New-UiCanvas $PW $PH; $cPp = New-UiCanvas $PW $PH; $cPd = New-UiCanvas $PW $PH
 
     # ----- Controllers page -----
     $ctlHint = New-UiLabel 'Tick the controllers this profile uses. They are enabled while it is active; controllers that only other profiles use are disabled. The order of the ticked rows is the order used below.' 10 6 ($PW - 20) 36 'Top,Left,Right'
@@ -11745,6 +12340,19 @@ function Initialize-ManagerWindow {
     $gbP.Controls.AddRange(@($ui.MirProfMode, $lpd, $ui.MirProfDelay, $ui.MirProfList))
     $cPau.Controls.AddRange(@($gbA, $gbM, $gbP))
 
+    # ----- Profile: Displays page -----
+    $lpd0 = New-UiLabel 'Display layout while this profile is active:' 10 10 400 20
+    $lpd0.Font = $ui.FontBold
+    $ui.PDispLayout = New-Object System.Windows.Forms.ComboBox
+    $ui.PDispLayout.DropDownStyle = 'DropDownList'; $ui.PDispLayout.Location = UiPt 16 40; $ui.PDispLayout.Size = UiSz 360 24
+    $ui.BtnPDispSave = New-UiButton 'Save displays' ($PW - 150) 478 140 30 'Bottom,Right' $true
+    $ui.BtnPDispOpen = New-UiButton 'Manage layouts...' 388 37 150 30
+    $ui.PDispInfo = New-UiLabel '' 16 76 ($PW - 40) 40 'Top,Left,Right'
+    $lpd1 = New-UiLabel ("When the profile turns on, the monitors switch to this layout: monitors not in it are turned off, the ones in it are turned on with their saved primary, position, resolution and refresh rate. " +
+        "When it ends, the default layout from the Displays page is used again.`n`nUse the default: whatever the Displays page sets for 'no profile active'.`nDon't change: leave the monitors as they are.") 16 124 ($PW - 40) 120 'Top,Left,Right'
+    $lpd1.ForeColor = $script:Theme.Muted
+    $cPd.Controls.AddRange(@($lpd0, $ui.PDispLayout, $ui.BtnPDispOpen, $ui.PDispInfo, $lpd1, $ui.BtnPDispSave))
+
     # ----- Performance page -----
     $lp0 = New-UiLabel 'While this profile is active:' 10 10 400 20
     $lp0.Font = $ui.FontBold
@@ -11813,6 +12421,36 @@ function Initialize-ManagerWindow {
     $ui.DevList.MultiSelect = $true
     $cDev.Controls.AddRange(@($ui.BtnDevRefresh, $ui.DevAllHid, $ui.BtnDevEnable, $ui.BtnDevDisable, $ui.BtnDevHide, $ui.BtnDevJoy, $ui.BtnDevMgr, $ui.BtnDevTest, $ui.DevCount, $ui.DevList, $ui.BtnDevAwake, $ui.DevAwakeNote))
     $ui.DevScan = New-UiScanIndicator $cDev 12 ($H - 28)
+
+    # ================= Displays tab =================
+    $ui.DispList = New-UiListView 12 12 ($W - 24) 230 @('Monitor', 240, 'Connection', 120, 'State', 60, 'Primary', 70, 'Resolution', 110, 'Refresh', 80, 'Position', 100, 'Windows name', 140)
+    $ui.DispList.Anchor = 'Top,Left,Right'
+    $ui.BtnDispOn = New-UiButton 'Turn on' 12 252 90 30
+    $ui.BtnDispOff = New-UiButton 'Turn off' 108 252 90 30
+    $ui.BtnDispPrimary = New-UiButton 'Make primary' 204 252 120 30
+    $ui.DispMode = New-Object System.Windows.Forms.ComboBox
+    $ui.DispMode.DropDownStyle = 'DropDownList'; $ui.DispMode.Location = UiPt 340 255; $ui.DispMode.Size = UiSz 240 24
+    $ui.BtnDispMode = New-UiButton 'Set resolution / refresh' 586 252 180 30
+    $ui.BtnDispRefresh = New-UiButton 'Refresh' 772 252 90 30
+    $ui.BtnDispWin = New-UiButton 'Windows display settings' ($W - 212) 252 200 30 'Top,Right'
+    $ui.DispNote = New-UiLabel '' 12 288 ($W - 24) 20 'Top,Left,Right'
+    $ui.DispNote.ForeColor = $script:Theme.Muted
+    $gbL = New-Object System.Windows.Forms.GroupBox
+    $gbL.Text = 'Saved layouts (which monitors are on, primary, positions, resolution and refresh rate)'
+    $gbL.Location = UiPt 12 314; $gbL.Size = UiSz ($W - 24) ($H - 322); $gbL.Anchor = 'Top,Bottom,Left,Right'
+    $ui.DispLayouts = New-UiListView 12 24 ($W - 48) ($H - 322 - 116) @('Layout', 180, 'Now', 70, 'Used by', 200, 'Monitors', 560)
+    $ui.BtnDispSave = New-UiButton 'Save current layout as...' 12 ($H - 322 - 84) 190 30 'Bottom,Left' $true
+    $ui.BtnDispApply = New-UiButton 'Apply' 208 ($H - 322 - 84) 90 30 'Bottom,Left'
+    $ui.BtnDispUpdate = New-UiButton 'Update to current' 304 ($H - 322 - 84) 140 30 'Bottom,Left'
+    $ui.BtnDispRename = New-UiButton 'Rename' 450 ($H - 322 - 84) 90 30 'Bottom,Left'
+    $ui.BtnDispDelete = New-UiButton 'Delete' 546 ($H - 322 - 84) 90 30 'Bottom,Left'
+    $ld1 = New-UiLabel 'When no profile is active, use:' 12 ($H - 322 - 42) 200 20 'Bottom,Left'
+    $ui.DispDefault = New-Object System.Windows.Forms.ComboBox
+    $ui.DispDefault.DropDownStyle = 'DropDownList'; $ui.DispDefault.Location = UiPt 214 ($H - 322 - 45); $ui.DispDefault.Size = UiSz 240 24; $ui.DispDefault.Anchor = 'Bottom,Left'
+    $ld2 = New-UiLabel 'Set your monitors up the way you want (here or in Windows), then save the layout. Each profile picks a layout on its Displays page.' 466 ($H - 322 - 46) ($W - 514) 36 'Bottom,Left,Right'
+    $ld2.ForeColor = $script:Theme.Muted
+    $gbL.Controls.AddRange(@($ui.DispLayouts, $ui.BtnDispSave, $ui.BtnDispApply, $ui.BtnDispUpdate, $ui.BtnDispRename, $ui.BtnDispDelete, $ld1, $ui.DispDefault, $ld2))
+    $cDisp.Controls.AddRange(@($ui.DispList, $ui.BtnDispOn, $ui.BtnDispOff, $ui.BtnDispPrimary, $ui.DispMode, $ui.BtnDispMode, $ui.BtnDispRefresh, $ui.BtnDispWin, $ui.DispNote, $gbL))
 
     # ================= Keyboard & Mouse tab =================
     $gbK = New-Object System.Windows.Forms.GroupBox
@@ -12087,7 +12725,7 @@ function Initialize-ManagerWindow {
     $cUsb.Controls.AddRange(@($uh, $ui.BtnUsbRefresh, $ui.UsbOnlyGames, $ui.UsbDetails, $ui.BtnUsbExpand, $ui.BtnUsbCollapse, $ui.BtnUsbCopy, $ui.UsbTree, $lus, $ui.UsbSummary))
 
     # Dock every canvas into its page now that all controls are placed
-    foreach ($pair in @(@($pgDash, $cDash), @($pgProf, $cProf), @($pgDev, $cDev), @($pgTest, $cTest), @($pgIds, $cIds), @($pgUsb, $cUsb), @($pgAud, $cAud), @($pgMic, $cMic), @($pgTw, $cTw), @($pgLog, $cLog), @($pgKbm, $cKbm), @($pgVr, $cVr), @($pc, $cPc), @($pau, $cPau), @($pp, $cPp))) {
+    foreach ($pair in @(@($pgDash, $cDash), @($pgProf, $cProf), @($pgDev, $cDev), @($pgTest, $cTest), @($pgIds, $cIds), @($pgUsb, $cUsb), @($pgAud, $cAud), @($pgMic, $cMic), @($pgTw, $cTw), @($pgLog, $cLog), @($pgKbm, $cKbm), @($pgVr, $cVr), @($pgDisp, $cDisp), @($pdsp, $cPd), @($pc, $cPc), @($pau, $cPau), @($pp, $cPp))) {
         Attach-UiCanvas $pair[0] $pair[1]
     }
 
@@ -12462,8 +13100,97 @@ function Register-ManagerEvents {
             }
             'Log'     { Refresh-LogView }
             'Input'   { Fill-KbmPage }
+            'Disp'    { Fill-DisplayPage }
             'VR'      { Fill-VrPage }
         }
+    })
+
+    # ----- Displays tab -----
+    $ui.DispList.Add_SelectedIndexChanged({ Update-DisplayButtons })
+    $ui.BtnDispRefresh.Add_Click({ Fill-DisplayPage })
+    $ui.BtnDispWin.Add_Click({ try { Start-Process 'ms-settings:display' } catch { } })
+    $ui.BtnDispOn.Add_Click({
+        $m = Get-SelectedMonitor; if (-not $m) { return }
+        Invoke-DisplayChange { [RigSwitchDisplay.Displays]::SetActive($m.AdapterLow, $m.AdapterHigh, $m.TargetId, $true) } "Turned on $($m.Name)."
+    })
+    $ui.BtnDispOff.Add_Click({
+        $m = Get-SelectedMonitor; if (-not $m) { return }
+        Invoke-DisplayChange { [RigSwitchDisplay.Displays]::SetActive($m.AdapterLow, $m.AdapterHigh, $m.TargetId, $false) } "Turned off $($m.Name)."
+    })
+    $ui.BtnDispPrimary.Add_Click({
+        $m = Get-SelectedMonitor; if (-not $m) { return }
+        Invoke-DisplayChange { [RigSwitchDisplay.Displays]::SetPrimary($m.AdapterLow, $m.AdapterHigh, $m.TargetId) } "$($m.Name) is now the primary monitor."
+    })
+    $ui.BtnDispMode.Add_Click({
+        $m = Get-SelectedMonitor; $i = $script:UI.DispMode.SelectedIndex
+        if (-not $m -or $i -lt 0 -or (Test-SoftLocked $script:UI.DispMode)) { return }
+        $x = $script:UI.DispModes[$i]
+        Invoke-DisplayChange { [RigSwitchDisplay.Displays]::SetMode($m.Gdi, $x.W, $x.H, $x.Hz) } "$($m.Name): $($x.W) x $($x.H) at $($x.Hz) Hz."
+    })
+    $ui.BtnDispSave.Add_Click({
+        if (-not $script:DisplayOk) { return }
+        $raw = [Microsoft.VisualBasic.Interaction]::InputBox('Name for this display layout (e.g. Desk, Racing rig, VR):', $script:AppName, '')
+        $name = ([string]$raw).Trim()
+        if (-not $name) { return }
+        if ($name -eq '(keep)') { return }
+        if ((Find-DisplayLayout $name) -and -not (Confirm-Action 'Replace layout' "Replace the saved layout '$name' with the current one?")) { return }
+        [void](Save-CurrentDisplayLayout $name)
+        Fill-DisplayLayouts
+        $script:UI.StatusText.Text = "Display layout '$name' saved."
+    })
+    $ui.BtnDispUpdate.Add_Click({
+        $l = Get-SelectedDisplayLayout; if (-not $l) { return }
+        if (-not (Confirm-Action 'Update layout' "Replace '$($l.Name)' with the monitors as they are now?")) { return }
+        [void](Save-CurrentDisplayLayout $l.Name); Fill-DisplayLayouts
+    })
+    $ui.BtnDispApply.Add_Click({
+        $l = Get-SelectedDisplayLayout; if (-not $l) { return }
+        $script:DispApplyLayout = $l
+        Invoke-DisplayChange { if (Invoke-DisplayLayout $script:DispApplyLayout) { 0 } else { -1 } } "Layout '$($l.Name)' applied."
+    })
+    $ui.DispLayouts.Add_DoubleClick({ $script:UI.BtnDispApply.PerformClick() })
+    $ui.BtnDispRename.Add_Click({
+        $l = Get-SelectedDisplayLayout; if (-not $l) { return }
+        $name = ([string][Microsoft.VisualBasic.Interaction]::InputBox('New name for the layout:', $script:AppName, $l.Name)).Trim()
+        if (-not $name -or $name -eq $l.Name -or $name -eq '(keep)' -or (Find-DisplayLayout $name)) { return }
+        foreach ($p in $script:Profiles) { if ($p.DisplayLayout -eq $l.Name) { $p.DisplayLayout = $name } }
+        if ($script:AppSettings.DefaultDisplayLayout -eq $l.Name) { $script:AppSettings.DefaultDisplayLayout = $name }
+        $l.Name = $name; Save-Config; Fill-DisplayLayouts
+    })
+    $ui.BtnDispDelete.Add_Click({
+        $l = Get-SelectedDisplayLayout; if (-not $l) { return }
+        $users = @($script:Profiles | Where-Object { $_.DisplayLayout -eq $l.Name } | ForEach-Object { $_.Name })
+        $extra = if ($users.Count) { " Profiles using it ($($users -join ', ')) will use the default layout instead." } else { '' }
+        if (-not (Confirm-Action 'Delete layout' "Delete the layout '$($l.Name)'?$extra")) { return }
+        foreach ($p in $script:Profiles) { if ($p.DisplayLayout -eq $l.Name) { $p.DisplayLayout = '' } }
+        if ($script:AppSettings.DefaultDisplayLayout -eq $l.Name) { $script:AppSettings.DefaultDisplayLayout = '' }
+        [void]$script:DisplayLayouts.Remove($l); Save-Config; Fill-DisplayLayouts
+    })
+    $ui.DispDefault.Add_SelectedIndexChanged({
+        if ($script:UI.DispSuppress) { return }
+        $i = $script:UI.DispDefault.SelectedIndex
+        $script:AppSettings.DefaultDisplayLayout = if ($i -le 0) { '' } else { [string]$script:UI.DispDefault.Items[$i] }
+        Save-Config
+        Write-Log "Default display layout: $(if ($script:AppSettings.DefaultDisplayLayout) { $script:AppSettings.DefaultDisplayLayout } else { 'none' })."
+        Fill-DisplayLayouts
+    })
+    # ----- Profile: Displays page -----
+    $ui.PDispLayout.Add_SelectedIndexChanged({
+        $i = $script:UI.PDispLayout.SelectedIndex
+        $l = if ($i -ge 2) { Find-DisplayLayout ([string]$script:UI.PDispLayout.Items[$i]) } else { $null }
+        $script:UI.PDispInfo.Text = if ($l) { "Monitors: $($l.Summary)" } elseif ($i -eq 0) { "Default layout: $(if ($script:AppSettings.DefaultDisplayLayout) { $script:AppSettings.DefaultDisplayLayout } else { 'none - displays stay as they are' })" } else { '' }
+    })
+    $ui.BtnPDispOpen.Add_Click({ $script:UI.Tabs.SelectedTab = $script:UI.Tabs.TabPages['Disp'] })
+    $ui.BtnPDispSave.Add_Click({
+        $p = $script:UI.EditorProfile; if (-not $p) { return }
+        $i = $script:UI.PDispLayout.SelectedIndex
+        $p.DisplayLayout = if ($i -le 0) { '' } elseif ($i -eq 1) { '(keep)' } else { [string]$script:UI.PDispLayout.Items[$i] }
+        Save-Config
+        Write-Log "Display layout for '$($p.Name)': $(if (-not $p.DisplayLayout) { 'default' } elseif ($p.DisplayLayout -eq '(keep)') { 'unchanged' } else { $p.DisplayLayout })."
+        if ($script:ActiveProfileName -eq $p.Name) {
+            Set-Busy 'Switching displays...'
+            try { Set-DisplayForProfile $p } finally { Clear-Busy 'Display layout saved and applied.' }
+        } else { $script:UI.StatusText.Text = 'Display layout saved. It applies when the profile activates.' }
     })
 
     # ----- Keyboard & Mouse tab -----
