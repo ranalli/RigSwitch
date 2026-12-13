@@ -6,29 +6,31 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 **Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude. This tool is designed for me. If you find a use, awesome!
 
-**Current version: 8.8.5** (no self-update edition)
+**Current version: 8.8.6**
 
 ## Quick Start
 
-This edition of RigSwitch never downloads anything. You download the script once, run it, and it installs itself locally.
+Open **PowerShell** (no need for administrator), paste this and press **Enter**. It downloads RigSwitch to `%LOCALAPPDATA%\RigSwitch`, then starts it:
 
-1. Download **`RigSwitch.ps1`** from this repository: open the file on GitHub and click **Download raw file**. Save it anywhere, for example your Downloads folder.
-2. Right-click the downloaded file > **Properties**, tick **Unblock** if you see it, and click **OK**. Windows marks downloaded scripts as coming from the internet.
-3. Open PowerShell in the folder you saved it to and run:
-   ```powershell
-   Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PWD\RigSwitch.ps1`""
-   ```
-   Accept the UAC prompt.
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'RigSwitch'
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+$ps1 = Join-Path $dir 'RigSwitch.ps1'
+Invoke-WebRequest 'https://raw.githubusercontent.com/ranalli/RigSwitch/refs/heads/main/RigSwitch.ps1' -OutFile $ps1 -UseBasicParsing
+Unblock-File $ps1
+Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ps1`""
+```
+
+Accept the UAC prompt; RigSwitch needs administrator rights to switch devices.
 
 ### Updating
 
-RigSwitch doesn't check for or install updates itself. To update:
+Paste **the same command** into PowerShell. It downloads the latest `RigSwitch.ps1` over the installed copy and starts it. The running RigSwitch closes by itself and the new one takes over, keeping your profiles, layouts and settings.
 
-1. **Check for a newer version:** **Settings** > **RigSwitch on GitHub...**, or the **RigSwitch on GitHub** button on the Dashboard, opens this page. The installed version is shown in Settings and at the bottom of the window.
-2. **Download the new `RigSwitch.ps1`** and unblock it, as in Quick Start.
-3. **Close RigSwitch:** right-click the tray icon > **Exit**.
-4. **Run the new file once,** with the same command as in Quick Start. It replaces the installed copy in `%LOCALAPPDATA%\RigSwitch`. Your profiles, layouts and settings are kept, and the Desktop shortcut and startup task carry on using the updated copy.
-5. **Optional:** check that the file is genuine with `Get-FileHash .\RigSwitch.ps1 -Algorithm SHA256` and compare the hash with the one listed for the release.
+- **Finding out about new versions:** **Check for updates...** (in **Settings** and on the Dashboard) and the optional check at startup tell you when a newer version is out. They only read the version number from GitHub; RigSwitch never downloads or installs anything itself.
+- **Updating from 8.8.5 or earlier:** those versions can't hand over automatically. Exit the running copy first (tray icon > **Exit**), then paste the command.
+- **Best time to update:** when no game is running, because the handover briefly puts your devices back to their idle state.
+- **Checking the download (optional):** `Get-FileHash "$env:LOCALAPPDATA\RigSwitch\RigSwitch.ps1" -Algorithm SHA256` should match the hash listed for the release.
 
 ### First run
 
@@ -41,8 +43,9 @@ The first time the app starts, it:
    | Option | Default |
    |---|---|
    | **Launch at Startup** | On |
+   | **Check for new versions at startup (notify only)** | On |
 
-   You can change it later in **Settings**.
+   You can change both later in **Settings**.
 4. Offers to create your first profile if none exist.
 
 Users upgrading from v5 will see the first-run steps once.
@@ -59,14 +62,14 @@ RigSwitch is a single, readable PowerShell script with no installer, no bundled 
 - **Keyboard and mouse hooks:** the mic hotkeys and the optional "Block the Windows keys" option watch key presses system-wide. They only check for the keys you configured, and they never record or send anything. Security tools sometimes flag scripts that use hooks for this reason.
 - **Compiled helpers:** parts that PowerShell can't do on its own (audio, controller input, displays, dark mode) are written in C# *inside the script* and compiled on your PC by Windows' own compiler. The compiled copies are cached in `%LOCALAPPDATA%\RigSwitch\cache` and checked against a SHA-256 hash before every load. Turn the cache off in **Settings** to compile in memory each time.
 - **System changes:** tweaks, power plans, USB and device power settings, display layouts and keyboard/mouse settings only change when you apply them. Original values are backed up first, and **Revert** (or the end of a profile) puts them back.
-- **Network:** none. This edition makes no internet connections at all. The **RigSwitch on GitHub** buttons only open this page in your web browser.
+- **Network:** RigSwitch only reads one small file, `version.json`, from this repository, to tell you when a newer version is out. It never downloads or runs code. You install and update it yourself with the command in [Quick Start](#quick-start), and you can turn the startup check off in **Settings**.
 
 **Checking it yourself:**
 - **Read the source:** it's all plain text in `RigSwitch.ps1`.
 - **Compare the hash:** each release lists the script's SHA-256 hash. Check your copy with `Get-FileHash .\RigSwitch.ps1 -Algorithm SHA256`.
 - **Scan it:** upload `RigSwitch.ps1` to [VirusTotal](https://www.virustotal.com) or scan it with your own antivirus. Some engines may flag PowerShell that runs as administrator, compiles code or uses keyboard hooks, even when it's harmless.
 
-**VirusTotal:** this edition was made to remove the self-updater, which two engines flagged in the regular edition. Scan results for this file will be listed here.
+**VirusTotal:** this version has no self-updater, which two engines flagged in earlier versions. Scan results for this file will be listed here.
 
 ## Features
 
@@ -85,7 +88,7 @@ RigSwitch is a single, readable PowerShell script with no installer, no bundled 
 - **Audio device switching:** Each profile can set the Windows default **output** (playback) and **input** (recording) device. A **main default** output/input is restored whenever no trigger executable is running and no profile is active.
 - **Mic hotkeys (new in v6):** Control any number of audio inputs (microphones, line-in, etc.) with system-wide hotkeys in one of three modes: **Push-to-Talk**, **Push-to-Mute**, or **Toggle**. Supports unlimited hotkeys, modifier combinations, mouse buttons, and a 0–1000 ms release delay. Can be set globally and overridden per profile.
 - **First-run setup (new in v6):** On first launch, saves a copy of the script to `%LOCALAPPDATA%\RigSwitch`, creates a Desktop shortcut, and shows a Welcome window for startup and update options.
-- **Updates:** this edition doesn't update itself; see [Updating](#updating).
+- **Updates:** tells you when a newer version is out (on demand or at startup); you update with one pasted command. See [Updating](#updating).
 - **Settings and logging (new in v6):** A Settings window for startup and the log level (**Disabled**, **Info**, or **Debug**).
 - **Interactive setup and device picker:** A guided wizard and tray menu let you create and manage profiles, pick controllers by their USB/bus-reported product names (with `[Enabled]`/`[Disabled]` status), and toggle profiles manually on demand.
 - **Auto-elevation and stealth:** Requests Administrator privileges automatically (required for PnP device control and the scheduled task) and hides the PowerShell console.
@@ -268,7 +271,7 @@ Right-click the tray icon to access:
 | **Main Default Audio Devices...** | Sets the output/input Windows returns to when no profile is active. |
 | **Mic Hotkeys** | Shows the current status, opens **Global Mic Hotkey Settings...**, and has **Suspend Mic Hotkeys**, which unmutes all controlled inputs until you turn it off. |
 | **Pause Poller** | Temporarily stops automatic switching. |
-| **Settings...** | Profile change notifications, Launch at Startup, **RigSwitch on GitHub...**, installed version, log level, and **Open config and logs folder**. See [Settings](#settings). |
+| **Settings...** | Profile change notifications, Launch at Startup, **Check for updates...**, installed version, log level, and **Open config and logs folder**. See [Settings](#settings). |
 | **Exit** | Returns to the idle state and closes the app. |
 
 The tray tooltip shows the active profile and, while mic hotkeys are on, whether the mic is **LIVE** or **MUTED**.
@@ -338,7 +341,8 @@ Pick the inputs to control, one or more hotkeys, and a hotkey mode:
 | Setting | What it does |
 |---|---|
 | **Launch at Startup** | Enables or disables the elevated logon Scheduled Task. |
-| **RigSwitch on GitHub...** | Opens this page in your browser so you can check for a newer version. The installed version is shown next to it. |
+| **Check for new versions at startup (notify only)** | Reads the latest version number from GitHub 15 seconds after launch and tells you if there's a newer one. |
+| **Check for updates...** | Checks now. If there's a newer version, it offers to open the update instructions. The installed version is shown next to it. |
 | **Show a notification when the active profile changes** | A tray notification each time a profile turns on or off. On by default. |
 | **Logging** | **Disabled**: no log is written. **Info**: what the app does (profiles, devices, audio, mic hotkeys). **Debug**: Info plus detailed diagnostics. |
 | **Open config and logs folder** | Opens `%LOCALAPPDATA%\RigSwitch` with `profiles_config.json` selected. |
@@ -356,7 +360,7 @@ The app is built to stay light while you play:
 
 ### Updates
 
-This edition doesn't download or install updates. See [Updating](#updating) for the steps.
+RigSwitch tells you about new versions but never installs them itself. See [Updating](#updating) for the one-command update.
 
 ### Controller test
 
@@ -567,14 +571,18 @@ A **RigSwitch** shortcut is also created on your Desktop.
 - **OS:** Windows 10 or 11
 - **PowerShell:** 5.1 or newer (Windows PowerShell)
 - **Permissions:** Administrator rights (the script prompts via UAC)
-- **Internet access:** not needed. The icon is built into the script.
+- **Internet access:** only to install or update with the Quick Start command and, optionally, to check for new versions. The icon is built into the script.
 
 ## Publishing a new version
 
 1. Raise `$script:AppVersion` near the top of the script.
 2. Commit it to the repository as `RigSwitch.ps1`.
-3. List the new file's SHA-256 hash in the release or commit notes (`Get-FileHash .\RigSwitch.ps1 -Algorithm SHA256`), and scan it on VirusTotal.
-4. Optionally commit `RigSwitch.png` (shown at the top of this README) and `RigSwitch.ico`. The app doesn't need them, because the icon is built in.
+3. Update **`version.json`** in the repository root with the same version (and optionally a short note and the hash). This is what **Check for updates** reads:
+   ```json
+   { "version": "8.8.6", "notes": "Short description of the changes.", "sha256": "..." }
+   ```
+4. List the script's SHA-256 hash in the release or commit notes (`Get-FileHash .\RigSwitch.ps1 -Algorithm SHA256`), and scan it on VirusTotal.
+5. Optionally commit `RigSwitch.png` (shown at the top of this README) and `RigSwitch.ico`. The app doesn't need them, because the icon is built in.
 
 ## Notes
 

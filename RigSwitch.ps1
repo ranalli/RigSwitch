@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   RigSwitch.ps1
   Dynamic System Tray application for managing custom hardware & game controller profiles.
@@ -30,15 +30,18 @@
   - Settings (tray menu > Settings...): Launch at Startup and log level (Disabled / Info / Debug).
   - First run: saves a copy to %LOCALAPPDATA%\RigSwitch, adds a Desktop shortcut and shows a Welcome window
     (Launch at Startup).
-  - Updates: this edition never downloads anything. "RigSwitch on GitHub..." opens the project page in your browser;
-    to update, download the new RigSwitch.ps1 yourself and run it once (it replaces the installed copy).
+  - Updates: RigSwitch never downloads or replaces its own code. "Check for updates..." (and the optional check at
+    startup) reads a small version.json from GitHub and, if there's a newer version, opens the update instructions.
+    Running a newer RigSwitch.ps1 closes the running copy and takes over automatically.
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.8.5'
+$script:AppVersion  = '8.8.6'
 $script:AppName     = 'RigSwitch'
 # Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
 $script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
+# Version information only (JSON): the update check never downloads the script itself
+$script:VersionUrl = 'https://raw.githubusercontent.com/ranalli/RigSwitch/refs/heads/main/version.json'
 $script:AppDir      = Join-Path $env:LOCALAPPDATA 'RigSwitch'
 $script:LocalPs1    = Join-Path $script:AppDir 'RigSwitch.ps1'
 $script:ConfigPath  = Join-Path $script:AppDir 'profiles_config.json'
@@ -110,15 +113,37 @@ if (-not $isAdmin) {
 }
 
 # ---------- Single instance ----------
+# A newer version started while an older one runs asks the older one to close and takes over (that's how updating works).
 $script:Mutex = New-Object System.Threading.Mutex($false, 'Local\RigSwitch_SingleInstance')
-if (-not $script:Mutex.WaitOne(0)) {
-    Add-Type -AssemblyName System.Windows.Forms
-    [void][System.Windows.Forms.MessageBox]::Show(
-        'RigSwitch is already running - check the system tray.',
-        'RigSwitch'
-    )
-    exit
+$script:InstanceFile = Join-Path $script:AppDir 'instance.txt'
+$gotMutex = $false
+# (an "abandoned" mutex means the previous copy exited without releasing it: that counts as acquired)
+$isAbandoned = { param($err) ($err.Exception -is [System.Threading.AbandonedMutexException]) -or ($err.Exception.InnerException -is [System.Threading.AbandonedMutexException]) }
+try { $gotMutex = $script:Mutex.WaitOne(0) } catch { if (& $isAbandoned $_) { $gotMutex = $true } else { throw } }
+if (-not $gotMutex) {
+    $runningVer = $null
+    try { $runningVer = [version]([System.IO.File]::ReadAllText($script:InstanceFile).Trim()) } catch { }
+    $handover = $false
+    if ($runningVer -and [version]$script:AppVersion -gt $runningVer) {
+        try { [void]([System.Threading.EventWaitHandle]::OpenExisting('Local\RigSwitch_Handover')).Set(); $handover = $true } catch { }
+    }
+    if ($handover) {
+        try { $gotMutex = $script:Mutex.WaitOne(30000) } catch { if (& $isAbandoned $_) { $gotMutex = $true } }
+    }
+    if (-not $gotMutex) {
+        Add-Type -AssemblyName System.Windows.Forms
+        $msg = if ($handover) { "The running RigSwitch ($runningVer) didn't close in time. Exit it from the tray icon, then start this one again." }
+               elseif ($runningVer -and [version]$script:AppVersion -le $runningVer) { "RigSwitch $runningVer is already running - check the system tray." }
+               else { 'RigSwitch is already running - check the system tray. To start this copy, exit the running one first (tray icon > Exit).' }
+        [void][System.Windows.Forms.MessageBox]::Show($msg, 'RigSwitch')
+        exit
+    }
 }
+try {
+    if (-not (Test-Path -LiteralPath $script:AppDir)) { New-Item -ItemType Directory -Path $script:AppDir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($script:InstanceFile, [string]$script:AppVersion)
+} catch { }
+$script:Handover = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, 'Local\RigSwitch_Handover')
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -AssemblyName Microsoft.VisualBasic
@@ -3432,8 +3457,8 @@ function Show-FirstRunDialog {
     $c2 = New-Object System.Windows.Forms.CheckBox
     $c2.Text = 'Check for updates at startup'
     $c2.AutoSize = $true
-    $c2.Checked = $false
-    $c2.Visible = $false   # this edition doesn't update itself
+    $c2.Text = 'Check for new versions at startup (notify only)'
+    $c2.Checked = $true
     $c2.Location = New-Object System.Drawing.Point(20, 182)
 
     $c3 = New-Object System.Windows.Forms.CheckBox
@@ -3494,13 +3519,30 @@ function Invoke-FirstRun {
 
 
 # $Silent = $true: the automatic startup check (only speaks up when an update is available; errors go to the log).
-# This edition never downloads or replaces itself: it opens the project page so you can check for a newer version.
+# Looks up the latest version number (a small JSON file) and, if it's newer, offers the update instructions.
+# Nothing is downloaded or run: updating is done by the user with the command in the README.
 function Check-ForUpdate([bool]$Silent = $false) {
-    if ($Silent) { return }
+    $info = $null
+    try { $info = Invoke-RestMethod -Uri $script:VersionUrl -TimeoutSec 15 -Headers @{ 'Cache-Control' = 'no-cache' } }
+    catch {
+        Write-Log "Update check failed: $($_.Exception.Message)"
+        if (-not $Silent) { [void][System.Windows.Forms.MessageBox]::Show("Couldn't check for updates:`n$($_.Exception.Message)", "$($script:AppName) - Updates") }
+        return
+    }
+    $latest = $null
+    try { $latest = [version][string]$info.version } catch { }
+    if (-not $latest) { Write-Log 'Update check: version.json had no readable version.'; return }
+    $mine = [version]$script:AppVersion
+    Write-Log "Update check: installed $mine, latest $latest."
+    if ($latest -le $mine) {
+        if (-not $Silent) { [void][System.Windows.Forms.MessageBox]::Show("You're up to date ($mine).", "$($script:AppName) - Updates") }
+        return
+    }
+    $notes = if ($info.notes) { "`n`n$([string]$info.notes)" } else { '' }
     $r = [System.Windows.Forms.MessageBox]::Show(
-        "This is RigSwitch $($script:AppVersion). It doesn't download updates itself.`n`nOpen the RigSwitch page on GitHub to see whether there's a newer version?`n`nTo update: download the new RigSwitch.ps1 and run it once. It replaces the installed copy and keeps your settings.",
-        "$($script:AppName) - Updates", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Information)
-    if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { try { Start-Process $script:ProjectPage } catch { } }
+        "RigSwitch $latest is available (you have $mine).$notes`n`nOpen the update instructions? Updating is one command you paste into PowerShell; your profiles and settings are kept.",
+        "$($script:AppName) - Update available", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Information)
+    if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { try { Start-Process "$($script:ProjectPage)#updating" } catch { } }
 }
 
 # ---------- Configuration Management ----------
@@ -3778,7 +3820,7 @@ function Load-Config {
             }
             if ($raw -and $raw.Settings) {
                 $script:AppSettings.FirstRunDone = [bool]$raw.Settings.FirstRunDone
-                # (update settings are ignored in this edition)
+                if ($null -ne $raw.Settings.AutoCheckUpdates) { $script:AppSettings.AutoCheckUpdates = [bool]$raw.Settings.AutoCheckUpdates }
                 if ($null -ne $raw.Settings.AutoUpdate) { $script:AppSettings.AutoUpdate = [bool]$raw.Settings.AutoUpdate }
                 if ($null -ne $raw.Settings.ShowNotifications) { $script:AppSettings.ShowNotifications = [bool]$raw.Settings.ShowNotifications }
                 if ($null -ne $raw.Settings.DisplayRevertSec) { $script:AppSettings.DisplayRevertSec = [Math]::Max(5, [Math]::Min(600, [int]$raw.Settings.DisplayRevertSec)) }
@@ -8339,8 +8381,8 @@ function Show-SettingsDialog {
     $chkAuto.Text = 'Check for updates at startup'
     $chkAuto.AutoSize = $true
     $chkAuto.Location = New-Object System.Drawing.Point(16, 46)
-    $chkAuto.Checked = $false
-    $chkAuto.Visible = $false   # this edition doesn't update itself
+    $chkAuto.Text = 'Check for new versions at startup (notify only)'
+    $chkAuto.Checked = [bool]$script:AppSettings.AutoCheckUpdates
 
     $chkAutoInst = New-Object System.Windows.Forms.CheckBox
     $chkAutoInst.Text = 'Install updates automatically'
@@ -8351,9 +8393,9 @@ function Show-SettingsDialog {
     $chkAutoInst.Enabled = $chkAuto.Checked
 
     $btnUpdate = New-Object System.Windows.Forms.Button
-    $btnUpdate.Text = 'RigSwitch on GitHub...'
+    $btnUpdate.Text = 'Check for updates...'
     $btnUpdate.Size = New-Object System.Drawing.Size(160, 28)
-    $btnUpdate.Location = New-Object System.Drawing.Point(16, 50)
+    $btnUpdate.Location = New-Object System.Drawing.Point(16, 104)
 
     $lblVer = New-Object System.Windows.Forms.Label
     $lblVer.Text = "Installed version: $($script:AppVersion)"
@@ -8437,7 +8479,7 @@ function Show-SettingsDialog {
     $tip = New-Object System.Windows.Forms.ToolTip
     $tip.AutoPopDelay = 20000; $tip.InitialDelay = 500; $tip.ShowAlways = $true
     $tip.SetToolTip($chkStartup, 'Starts the app (with admin rights) when you sign in to Windows, via a scheduled task.')
-    $tip.SetToolTip($chkAuto, 'Looks for a newer version on GitHub each time the app starts.')
+    $tip.SetToolTip($chkAuto, 'Looks up the latest version number on GitHub 15 seconds after the app starts and tells you if there is a newer one. Nothing is downloaded or installed.')
     $tip.SetToolTip($chkAutoInst, 'Installs a newer version automatically when one is found, then restarts the app.')
     $tip.SetToolTip($btnUpdate, 'Checks GitHub for a newer version now.')
     $tip.SetToolTip($chkNotify, 'Shows a tray notification whenever the active profile changes.')
@@ -8706,6 +8748,22 @@ function Fill-DisplayTrayMenu($Parent) {
     $miWin = New-Object System.Windows.Forms.ToolStripMenuItem('Windows display settings...')
     $miWin.Add_Click({ try { Start-Process 'ms-settings:display' } catch { } })
     [void]$Parent.DropDownItems.Add($miWin)
+}
+
+function Exit-RigSwitch([string]$Reason = 'Exiting Tray Application...') {
+        Write-Log $Reason
+        $script:Exiting = $true
+        $script:Timer.Stop()
+        try { $script:BgTimer.Stop() } catch { }
+        try { if ($script:UI) { Stop-JoyTest; $script:UI.LogTimer.Stop(); $script:UI.Form.Close() } } catch { }
+        Save-Config
+        try { $script:MicStateTimer.Stop() } catch { }
+        try { if ($script:UpdateTimer) { $script:UpdateTimer.Stop() } } catch { }
+        Apply-ProfileState -TargetProfileName ''
+        try { [PushToTalk]::Shutdown() } catch { }
+        $script:Tray.Visible = $false
+        $script:Tray.Dispose()
+        [System.Windows.Forms.Application]::Exit()
 }
 
 function Rebuild-ContextMenu {
@@ -9019,21 +9077,7 @@ function Rebuild-ContextMenu {
     $miSettings.Add_Click({ try { Show-SettingsDialog } catch { Write-Log "Settings error: $($_.Exception.Message)" } })
 
     $miExit = New-Object System.Windows.Forms.ToolStripMenuItem('Exit')
-    $miExit.Add_Click({
-        Write-Log 'Exiting Tray Application...'
-        $script:Exiting = $true
-        $script:Timer.Stop()
-        try { $script:BgTimer.Stop() } catch { }
-        try { if ($script:UI) { Stop-JoyTest; $script:UI.LogTimer.Stop(); $script:UI.Form.Close() } } catch { }
-        Save-Config
-        try { $script:MicStateTimer.Stop() } catch { }
-        try { if ($script:UpdateTimer) { $script:UpdateTimer.Stop() } } catch { }
-        Apply-ProfileState -TargetProfileName ''
-        try { [PushToTalk]::Shutdown() } catch { }
-        $script:Tray.Visible = $false
-        $script:Tray.Dispose()
-        [System.Windows.Forms.Application]::Exit()
-    })
+    $miExit.Add_Click({ Exit-RigSwitch })
 
     [void]$script:Menu.Items.Add($miPause)
     [void]$script:Menu.Items.Add($miSettings)
@@ -12243,7 +12287,7 @@ function Initialize-ManagerWindow {
     $ui.BtnDashPause = New-UiButton 'Pause poller' 450 150 116 30
     $ui.BtnDashScan = New-UiButton 'Rescan devices' 572 150 126 30
     $ui.BtnDashTest = New-UiButton 'Controller test' 704 150 126 30
-    $ui.BtnDashUpdate = New-UiButton 'RigSwitch on GitHub' 836 150 140 30
+    $ui.BtnDashUpdate = New-UiButton 'Check for updates' 836 150 140 30
     $lpt = New-UiLabel 'Profiles' 12 192 300 20
     $lpt.Font = $ui.FontBold
     $ui.DashProfiles = New-UiListView 12 214 680 ($H - 226) @('Profile', 120, 'Status', 110, 'Controllers', 80, 'Trigger running', 130, 'Activations', 80, 'Time active', 80, 'Last active', 110) $false 'Top,Bottom,Left,Right'
@@ -13923,6 +13967,30 @@ if ($script:ProcWatchLoaded) {
     else { Write-Log "Process events unavailable ($([ProcWatch]::LastError)); polling every $([int]($script:PollMs / 1000)) s instead." }
 }
 $script:StartupDone = $true
+
+# A newer RigSwitch was started: close cleanly so it can take over
+$script:HandoverTimer = New-Object System.Windows.Forms.Timer
+$script:HandoverTimer.Interval = 1000
+$script:HandoverTimer.Add_Tick({
+    try {
+        if ($script:Handover.WaitOne(0)) {
+            $script:HandoverTimer.Stop()
+            Exit-RigSwitch 'A newer version of RigSwitch was started: closing so it can take over.'
+        }
+    } catch { }
+})
+$script:HandoverTimer.Start()
+
+# Optional check for a newer version, once, 15 seconds after startup (notify only)
+if ([bool]$script:AppSettings.AutoCheckUpdates) {
+    $script:UpdateTimer = New-Object System.Windows.Forms.Timer
+    $script:UpdateTimer.Interval = 15000
+    $script:UpdateTimer.Add_Tick({
+        $script:UpdateTimer.Stop()
+        try { Check-ForUpdate $true } catch { Write-Log "Update check error: $($_.Exception.Message)" }
+    })
+    $script:UpdateTimer.Start()
+}
 $script:Timer.Start()
 
 

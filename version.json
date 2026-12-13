@@ -1,0 +1,5 @@
+{
+  "version": "8.8.6",
+  "notes": "No self-updater: RigSwitch only checks the version and you update with one pasted command. A newer copy now takes over from the running one automatically.",
+  "sha256": "813bc4b7328df804b599ebb1e824fef647dbd3ebb0696e432a996f5629453f45"
+}
