@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.7.1'
+$script:AppVersion  = '8.7.2'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -6415,31 +6415,9 @@ function Get-KbmVendor([string]$VidPid) {
     }
 }
 
-# Present keyboards and mice, one row per physical device (HID children grouped by VID/PID and type)
-function Get-KbmDevices {
-    $rows = @{}
-    foreach ($d in @(Get-PnpDevice -PresentOnly -Class Keyboard, Mouse -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HID\*' })) {
-        $vp = ConvertTo-VidPid $d.InstanceId
-        $type = if ($d.Class -eq 'Keyboard') { 'Keyboard' } else { 'Mouse' }
-        $key = "$vp|$type"
-        if (-not $vp) { $key = "$($d.InstanceId)|$type" }
-        if ($rows.ContainsKey($key)) { $rows[$key].Count++; continue }
-        $name = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc' -ErrorAction SilentlyContinue).Data
-        if (-not $name -or $name -match '(?i)^(usb input device|hid keyboard device|hid-compliant mouse)$') {
-            $parent = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_Device_Parent' -ErrorAction SilentlyContinue).Data
-            if ($parent) { $pn = (Get-PnpDeviceProperty -InstanceId $parent -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc' -ErrorAction SilentlyContinue).Data; if ($pn) { $name = $pn } }
-        }
-        if (-not $name) { $name = $d.FriendlyName }
-        $vendor = Get-KbmVendor $vp
-        if ($vendor -and $name -notmatch [regex]::Escape($vendor)) { $name = "$vendor $name" }
-        $rows[$key] = [pscustomobject]@{ Name = [string]$name; Type = $type; Connection = (Get-DeviceConnection $d.InstanceId); VidPid = $vp; Vendor = $vendor; InstanceId = $d.InstanceId; Count = 1; Status = (Get-DeviceDisplayStatus $d) }
-    }
-    return @($rows.Values | Sort-Object Type, Name)
-}
-
 function Fill-KbmPage {
     $ui = $script:UI
-    if (-not $ui -or -not $ui.KbmList) { return }
+    if (-not $ui -or -not $ui.KbmApps) { return }
     $s = Get-KbmSettings
     $ui.KbmSuppress = $true
     try {
@@ -6456,35 +6434,24 @@ function Fill-KbmPage {
         }
         Update-KbmLabels
     } finally { $ui.KbmSuppress = $false }
-    Set-Busy 'Reading keyboards and mice...'
-    try {
-        $devs = @(Get-KbmDevices)
-        $apps = @(Get-PeripheralApps)
-    } finally { Clear-Busy }
-    $ui.KbmApps = $apps
-    $lv = $ui.KbmList
+    $apps = @(Get-PeripheralApps)
+    $ui.KbmAppList = $apps
+    $lv = $ui.KbmApps
     $lv.BeginUpdate()
     try {
         $lv.Items.Clear()
-        foreach ($d in $devs) {
-            $app = @($apps | Where-Object { $_.For -eq $d.Vendor } | Select-Object -First 1)
-            $sw = if ($app.Count) { "$($app[0].Name): $(if ($app[0].Running) { 'running' } elseif ($app[0].Installed) { 'installed' } else { 'not found' })" } else { '' }
-            $it = New-Object System.Windows.Forms.ListViewItem([string]$d.Name)
-            [void]$it.SubItems.Add($d.Type)
-            [void]$it.SubItems.Add([string]$d.Connection)
-            [void]$it.SubItems.Add((([string]$d.VidPid) -replace '&', ' '))
-            [void]$it.SubItems.Add($sw)
-            [void]$it.SubItems.Add([string]$d.InstanceId)
-            $it.Tag = $d
+        foreach ($a in $apps) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$a.Name)
+            [void]$it.SubItems.Add([string]$a.For)
+            [void]$it.SubItems.Add($(if ($a.Running) { 'running' } elseif ($a.Installed) { 'installed' } else { 'not found' }))
+            [void]$it.SubItems.Add([string]$a.Path)
+            $it.UseItemStyleForSubItems = $false
+            $it.SubItems[2].ForeColor = if ($a.Running) { $script:Theme.Ok } elseif ($a.Installed) { $script:Theme.Text } else { $script:Theme.Muted }
+            if (-not $a.Installed) { $it.ForeColor = $script:Theme.Muted }
+            $it.Tag = $a
             [void]$lv.Items.Add($it)
         }
     } finally { $lv.EndUpdate() }
-    foreach ($pair in @(@($ui.BtnKbmWoot, 'Wootility'), @($ui.BtnKbmGhub, 'Logitech G HUB'))) {
-        $a = @($apps | Where-Object { $_.Name -eq $pair[1] } | Select-Object -First 1)
-        $pair[0].Enabled = [bool]($a.Count -and $a[0].Installed)
-    }
-    $found = @($apps | Where-Object { $_.Installed } | ForEach-Object { "$($_.Name) ($(if ($_.Running) { 'running' } else { 'not running' }))" })
-    $ui.KbmAppsText.Text = if ($found.Count) { "Peripheral software found: $($found -join ', ')." } else { 'No peripheral software (Wootility, G HUB, Synapse, GG, iCUE) found. Wootility also runs in the browser at wootility.io.' }
 }
 
 function Update-KbmLabels {
@@ -9157,6 +9124,7 @@ function Set-NavHover([string]$Name, [bool]$On) {
 
 function New-UiLabel([string]$Text, [int]$X, [int]$Y, [int]$W, [int]$H = 20, [string]$Anchor = 'Top,Left') {
     $l = New-Object System.Windows.Forms.Label
+    $l.UseMnemonic = $false   # show '&' as typed
     $l.Text = $Text; $l.Location = UiPt $X $Y; $l.Size = UiSz $W $H; $l.Anchor = $Anchor; $l.AutoSize = $false
     return $l
 }
@@ -11825,17 +11793,14 @@ function Initialize-ManagerWindow {
     $ui.KbmNote.ForeColor = $script:Theme.Muted
     $gbK.Controls.AddRange(@($lk1, $ui.KbmSpeed, $ui.KbmSpeedVal, $ui.KbmAccel, $lk2, $ui.KbmScroll, $ui.KbmScrollPage, $lk3, $ui.KbmDelay, $ui.KbmDelayVal, $lk4, $ui.KbmRate, $ui.KbmRateVal, $ui.KbmAccess, $ui.BtnKbmApply, $ui.BtnKbmReload, $ui.BtnKbmMouseCpl, $ui.BtnKbmKbCpl, $ui.KbmNote))
     $gbD = New-Object System.Windows.Forms.GroupBox
-    $gbD.Text = 'Keyboards and mice'
-    $gbD.Location = UiPt 12 270; $gbD.Size = UiSz ($W - 24) ($H - 278); $gbD.Anchor = 'Top,Bottom,Left,Right'
-    $ui.KbmList = New-UiListView 12 24 ($W - 48) ($H - 278 - 104) @('Device', 300, 'Type', 80, 'Connection', 100, 'VID / PID', 110, 'Vendor software', 200, 'Instance ID', 300)
-    $ui.KbmAppsText = New-UiLabel '' 12 ($H - 278 - 74) ($W - 48) 20 'Bottom,Left,Right'
-    $ui.KbmAppsText.ForeColor = $script:Theme.Muted
-    $ui.BtnKbmWoot = New-UiButton 'Open Wootility' 12 ($H - 278 - 46) 130 30 'Bottom,Left'
-    $ui.BtnKbmGhub = New-UiButton 'Open Logitech G HUB' 148 ($H - 278 - 46) 160 30 'Bottom,Left'
-    $ui.BtnKbmRescan = New-UiButton 'Rescan' 314 ($H - 278 - 46) 100 30 'Bottom,Left'
-    $lk5 = New-UiLabel 'Wooting and Logitech keep per-game profiles in their own software and on the device. To have one open with a game, add it as a companion app in that profile.' 424 ($H - 278 - 50) ($W - 472) 36 'Bottom,Left,Right'
+    $gbD.Text = 'Keyboard and mouse software'
+    $gbD.Location = UiPt 12 270; $gbD.Size = UiSz ($W - 24) 230; $gbD.Anchor = 'Top,Left,Right'
+    $ui.KbmApps = New-UiListView 12 24 ($W - 48) 130 @('Software', 180, 'For', 110, 'Status', 120, 'Location', 600)
+    $ui.BtnKbmOpen = New-UiButton 'Open selected' 12 164 130 30
+    $ui.BtnKbmRescan = New-UiButton 'Refresh' 148 164 100 30
+    $lk5 = New-UiLabel 'Wooting and Logitech keep per-game profiles in their own software and on the device. To have one open with a game, add it as a companion app in that profile. Your keyboards and mice are listed on the Devices tab (tick Show all USB HID devices).' 258 160 ($W - 300) 52 'Top,Left,Right'
     $lk5.ForeColor = $script:Theme.Muted
-    $gbD.Controls.AddRange(@($ui.KbmList, $ui.KbmAppsText, $ui.BtnKbmWoot, $ui.BtnKbmGhub, $ui.BtnKbmRescan, $lk5))
+    $gbD.Controls.AddRange(@($ui.KbmApps, $ui.BtnKbmOpen, $ui.BtnKbmRescan, $lk5))
     $cKbm.Controls.AddRange(@($gbK, $gbD))
 
     # ================= VR tab =================
@@ -12454,8 +12419,13 @@ function Register-ManagerEvents {
     $ui.BtnKbmRescan.Add_Click({ Fill-KbmPage })
     $ui.BtnKbmMouseCpl.Add_Click({ try { Start-Process 'ms-settings:mousetouchpad' } catch { Start-Process 'control.exe' 'main.cpl' } })
     $ui.BtnKbmKbCpl.Add_Click({ try { Start-Process 'control.exe' 'keyboard' } catch { } })
-    $ui.BtnKbmWoot.Add_Click({ $a = @($script:UI.KbmApps | Where-Object { $_.Name -eq 'Wootility' -and $_.Path }); if ($a.Count) { Start-Process -FilePath $a[0].Path } })
-    $ui.BtnKbmGhub.Add_Click({ $a = @($script:UI.KbmApps | Where-Object { $_.Name -eq 'Logitech G HUB' -and $_.Path }); if ($a.Count) { Start-Process -FilePath $a[0].Path } })
+    $openApp = {
+        $sel = @($script:UI.KbmApps.SelectedItems | ForEach-Object { $_.Tag } | Where-Object { $_.Path })
+        if ($sel.Count -eq 0) { $script:UI.StatusText.Text = 'Select installed software to open.'; return }
+        try { Start-Process -FilePath $sel[0].Path } catch { Write-Log "Couldn't open $($sel[0].Name): $($_.Exception.Message)" }
+    }
+    $ui.BtnKbmOpen.Add_Click($openApp)
+    $ui.KbmApps.Add_DoubleClick($openApp)
 
     # ----- VR tab -----
     $ui.BtnVrStart.Add_Click({ Start-Process 'steam://rungameid/250820'; $script:UI.StatusText.Text = 'Starting SteamVR...' })
