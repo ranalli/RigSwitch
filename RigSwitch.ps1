@@ -2,7 +2,7 @@
 <#
   RigSwitch.ps1
   Dynamic System Tray application for managing custom hardware & game controller profiles.
-  - Manager window (tray double-click or 'Open Manager...'): Profiles, Devices, Audio, Mic Hotkeys, Tweaks and Log
+  - Manager window (tray double-click or 'Open RigSwitch...'): Profiles, Devices, Audio, Mic Hotkeys, Tweaks and Log
     tabs. Slow scans run in the background with progress bars.
   - Controller order: a profile can re-enable its controllers one by one in a set order when it activates, which
     sets the order games and joy.cpl number them in.
@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.8.0'
+$script:AppVersion  = '8.8.1'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -8680,10 +8680,109 @@ function Update-Tooltip {
 $script:Menu = New-Object System.Windows.Forms.ContextMenuStrip
 $script:Tray.ContextMenuStrip = $script:Menu
 
+# Tray > Displays: apply a saved layout, switch single monitors on/off, set the primary
+function Fill-DisplayTrayMenu($Parent) {
+    $Parent.DropDownItems.Clear()
+    $mons = @(Get-Monitors | Sort-Object @{ Expression = { -not $_.Active } }, X, Y, Name)
+    $sig = Get-DisplaySignature $mons
+
+    $hdr = New-Object System.Windows.Forms.ToolStripMenuItem('Layouts'); $hdr.Enabled = $false
+    [void]$Parent.DropDownItems.Add($hdr)
+    if ($script:DisplayLayouts.Count -eq 0) {
+        $none = New-Object System.Windows.Forms.ToolStripMenuItem('   (none saved yet)'); $none.Enabled = $false
+        [void]$Parent.DropDownItems.Add($none)
+    }
+    foreach ($l in $script:DisplayLayouts) {
+        $tags = @()
+        if ($script:AppSettings.DefaultDisplayLayout -eq $l.Name) { $tags += 'default' }
+        $users = @($script:Profiles | Where-Object { $_.DisplayLayout -eq $l.Name } | ForEach-Object { $_.Name })
+        if ($users.Count) { $tags += ($users -join ', ') }
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem("$($l.Name)$(if ($tags.Count) { "   ($($tags -join '; '))" })")
+        $mi.Checked = ($l.Signature -eq $sig)
+        $mi.ToolTipText = [string]$l.Summary
+        $mi.Tag = $l
+        $mi.Add_Click({
+            param($s, $e)
+            $script:DispApplyLayout = $s.Tag
+            Invoke-DisplayChange { if (Invoke-DisplayLayout $script:DispApplyLayout) { 0 } else { -1 } } "Layout '$($s.Tag.Name)' applied."
+        })
+        [void]$Parent.DropDownItems.Add($mi)
+    }
+    [void]$Parent.DropDownItems.Add('-')
+
+    # Monitors: tick = on; click to switch
+    $miMon = New-Object System.Windows.Forms.ToolStripMenuItem('Monitors on / off')
+    foreach ($m in $mons) {
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem("$($m.Name)$(if ($m.Active) { "   $($m.Width)x$($m.Height) $([Math]::Round($m.Hz)) Hz" })$(if ($m.Primary) { '   (primary)' })")
+        $mi.Checked = $m.Active
+        $mi.Enabled = -not ($m.Active -and @($mons | Where-Object { $_.Active }).Count -le 1)   # the last monitor can't be turned off
+        $mi.Tag = $m
+        $mi.Add_Click({
+            param($s, $e)
+            $m = $s.Tag
+            Invoke-DisplayChange { [RigSwitchDisplay.Displays]::SetActive($m.AdapterLow, $m.AdapterHigh, $m.TargetId, (-not $m.Active)) } "$(if ($m.Active) { 'Turned off' } else { 'Turned on' }) $($m.Name)."
+        })
+        [void]$miMon.DropDownItems.Add($mi)
+    }
+    if ($mons.Count -eq 0) { $miMon.Enabled = $false }
+    [void]$Parent.DropDownItems.Add($miMon)
+
+    $miPri = New-Object System.Windows.Forms.ToolStripMenuItem('Primary monitor')
+    foreach ($m in @($mons | Where-Object { $_.Active })) {
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem([string]$m.Name)
+        $mi.Checked = $m.Primary
+        $mi.Tag = $m
+        $mi.Add_Click({
+            param($s, $e)
+            $m = $s.Tag
+            if ($m.Primary) { return }
+            Invoke-DisplayChange { [RigSwitchDisplay.Displays]::SetPrimary($m.AdapterLow, $m.AdapterHigh, $m.TargetId) } "$($m.Name) is now the primary monitor."
+        })
+        [void]$miPri.DropDownItems.Add($mi)
+    }
+    if ($miPri.DropDownItems.Count -lt 2) { $miPri.Enabled = $false }
+    [void]$Parent.DropDownItems.Add($miPri)
+
+    # Default layout when no profile is active
+    $miDef = New-Object System.Windows.Forms.ToolStripMenuItem('When no profile is active')
+    foreach ($n in @('') + @($script:DisplayLayouts | ForEach-Object { [string]$_.Name })) {
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem($(if ($n) { $n } else { "Don't change" }))
+        $mi.Checked = ([string]$script:AppSettings.DefaultDisplayLayout -eq $n)
+        $mi.Tag = $n
+        $mi.Add_Click({
+            param($s, $e)
+            $script:AppSettings.DefaultDisplayLayout = [string]$s.Tag
+            Save-Config
+            Write-Log "Default display layout: $(if ($s.Tag) { $s.Tag } else { 'none' }) (tray)."
+            if (-not $script:ActiveProfileName) { try { Set-DisplayForProfile $null } catch { } }
+            if ($script:UI -and $script:UI.Ready) { Fill-DisplayLayouts }
+        })
+        [void]$miDef.DropDownItems.Add($mi)
+    }
+    [void]$Parent.DropDownItems.Add($miDef)
+    [void]$Parent.DropDownItems.Add('-')
+
+    $miSave = New-Object System.Windows.Forms.ToolStripMenuItem('Save current layout as...')
+    $miSave.Add_Click({
+        $name = ([string][Microsoft.VisualBasic.Interaction]::InputBox('Name for this display layout (e.g. Desk, Racing rig, VR):', $script:AppName, '')).Trim()
+        if (-not $name -or $name -eq '(keep)') { return }
+        if ((Find-DisplayLayout $name) -and -not (Confirm-Action 'Replace layout' "Replace the saved layout '$name' with the current one?")) { return }
+        [void](Save-CurrentDisplayLayout $name)
+        if ($script:UI -and $script:UI.Ready) { Fill-DisplayLayouts }
+    })
+    [void]$Parent.DropDownItems.Add($miSave)
+    $miPage = New-Object System.Windows.Forms.ToolStripMenuItem('Display settings in RigSwitch...')
+    $miPage.Add_Click({ Show-Manager 'Disp' })
+    [void]$Parent.DropDownItems.Add($miPage)
+    $miWin = New-Object System.Windows.Forms.ToolStripMenuItem('Windows display settings...')
+    $miWin.Add_Click({ try { Start-Process 'ms-settings:display' } catch { } })
+    [void]$Parent.DropDownItems.Add($miWin)
+}
+
 function Rebuild-ContextMenu {
     $script:Menu.Items.Clear()
 
-    $miOpen = New-Object System.Windows.Forms.ToolStripMenuItem('Open Manager...')
+    $miOpen = New-Object System.Windows.Forms.ToolStripMenuItem('Open RigSwitch...')
     $miOpen.Font = New-Object System.Drawing.Font($miOpen.Font, [System.Drawing.FontStyle]::Bold)
     $miOpen.Add_Click({ Show-Manager })
     [void]$script:Menu.Items.Add($miOpen)
@@ -8720,6 +8819,15 @@ function Rebuild-ContextMenu {
     }
 
     [void]$script:Menu.Items.Add('-')
+
+    # Displays flyout: saved layouts, monitors on/off, primary (filled each time it opens, so it's always current)
+    if ($script:DisplayOk) {
+        $miDisp = New-Object System.Windows.Forms.ToolStripMenuItem('Displays')
+        [void]$miDisp.DropDownItems.Add('(loading)')
+        $miDisp.Add_DropDownOpening({ param($s, $e) Fill-DisplayTrayMenu $s })
+        [void]$script:Menu.Items.Add($miDisp)
+        [void]$script:Menu.Items.Add('-')
+    }
 
     # 2. Create New Profile Action
     $miNewProfile = New-Object System.Windows.Forms.ToolStripMenuItem('+ Create New Profile...')
