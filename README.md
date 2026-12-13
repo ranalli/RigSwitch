@@ -4,6 +4,8 @@
 
 A lightweight Windows system tray utility that switches your rig to match the game you're running: game controllers (VIRPIL, Simucube, Heusinkveld, Xbox, PlayStation and more), companion apps (such as **JoyToKey**, **SimHub** or **VoiceAttack**), default audio devices and audio mirroring, microphone hotkeys, keyboard and mouse settings, VR and performance tweaks. It's all one open PowerShell script.
 
+**Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude.
+
 **Current version: 8.7.3**
 
 ## Quick Start
