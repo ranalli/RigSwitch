@@ -8,7 +8,7 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 This tool is designed for me. If you find a use, awesome!
 
-**Current version: 8.8.3**
+**Current version: 8.8.4**
 
 ## Quick Start
 
