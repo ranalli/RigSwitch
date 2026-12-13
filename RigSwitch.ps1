@@ -27,22 +27,18 @@
     Unlimited hotkeys (keyboard keys with optional Ctrl/Shift/Alt/Win modifiers, modifier keys on their own, or
     middle/side mouse buttons), plus a 0-1000 ms release delay. Global settings apply by default; each profile can use
     the global settings, its own custom settings (including its own mode), or turn mic hotkeys off.
-  - Settings (tray menu > Settings...): Launch at Startup, update checks, automatic installs and log level
-    (Disabled / Info / Debug).
+  - Settings (tray menu > Settings...): Launch at Startup and log level (Disabled / Info / Debug).
   - First run: saves a copy to %LOCALAPPDATA%\RigSwitch, adds a Desktop shortcut and shows a Welcome window
-    (Launch at Startup, Check for updates at startup, Install updates automatically).
-  - Updates: "Check for Updates..." compares $script:AppVersion (below) with the copy on GitHub. When you publish a
-    new copy, bump $script:AppVersion in it so existing installs see the update.
+    (Launch at Startup).
+  - Updates: this edition never downloads anything. "RigSwitch on GitHub..." opens the project page in your browser;
+    to update, download the new RigSwitch.ps1 yourself and run it once (it replaces the installed copy).
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.8.4'
+$script:AppVersion  = '8.8.5'
 $script:AppName     = 'RigSwitch'
-# Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
-$script:RepoScriptUrls = @(
-    'https://raw.githubusercontent.com/ranalli/RigSwitch/refs/heads/main/RigSwitch.ps1'
-)
-$script:RepoScriptUrl = $script:RepoScriptUrls[0]
+# Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
+$script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
 $script:AppDir      = Join-Path $env:LOCALAPPDATA 'RigSwitch'
 $script:LocalPs1    = Join-Path $script:AppDir 'RigSwitch.ps1'
 $script:ConfigPath  = Join-Path $script:AppDir 'profiles_config.json'
@@ -3326,15 +3322,6 @@ function Ensure-LocalCopy {
         } elseif ($script:CapturedScriptBody) {
             [System.IO.File]::WriteAllText($script:LocalPs1, $script:CapturedScriptBody, $script:Utf8Bom)
             Write-Log "Saved a copy of the script to '$($script:LocalPs1)'."
-        } elseif (-not (Test-Path -LiteralPath $script:LocalPs1)) {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            $text = $null
-            foreach ($u in $script:RepoScriptUrls) {
-                try { $text = (Invoke-WebRequest -Uri "$($u)?t=$([DateTime]::UtcNow.Ticks)" -UseBasicParsing -TimeoutSec 20).Content; break } catch { }
-            }
-            if (-not $text) { throw 'The published script could not be downloaded.' }
-            [System.IO.File]::WriteAllText($script:LocalPs1, $text, $script:Utf8Bom)
-            Write-Log "Downloaded the script to '$($script:LocalPs1)'."
         }
     } catch {
         Write-Log "Could not save the local copy: $($_.Exception.Message)"
@@ -3445,13 +3432,15 @@ function Show-FirstRunDialog {
     $c2 = New-Object System.Windows.Forms.CheckBox
     $c2.Text = 'Check for updates at startup'
     $c2.AutoSize = $true
-    $c2.Checked = $true
+    $c2.Checked = $false
+    $c2.Visible = $false   # this edition doesn't update itself
     $c2.Location = New-Object System.Drawing.Point(20, 182)
 
     $c3 = New-Object System.Windows.Forms.CheckBox
     $c3.Text = 'Install updates automatically'
     $c3.AutoSize = $true
     $c3.Checked = $false
+    $c3.Visible = $false
     $c3.Location = New-Object System.Drawing.Point(44, 212)
 
     $c2.Add_CheckedChanged({
@@ -3480,7 +3469,7 @@ function Invoke-FirstRun {
     Write-Log 'First run: setting up the local copy and the Desktop shortcut.'
     $ok = $false
     try { $ok = [bool](Ensure-LocalCopy) } catch { Write-Log "First run: could not save a local copy: $($_.Exception.Message)" }
-    if (-not $ok) { return }   # e.g. offline when started via irm | iex: try again next start
+    if (-not $ok) { return }   # the local copy could not be written: try again next start
 
     try {
         if (-not (Test-Path -LiteralPath $script:DesktopLnk)) { [void](Set-DesktopShortcut) }
@@ -3503,108 +3492,15 @@ function Invoke-FirstRun {
     Save-Config
 }
 
-function Restart-App([string]$ScriptPath) {
-    # Same clean-up as Exit, then start the new copy once the single-instance mutex is released
-    if (-not $ScriptPath) { $ScriptPath = if (Test-Path -LiteralPath $script:LocalPs1) { $script:LocalPs1 } else { $script:SourceScriptPath } }
-    Write-Log "Restarting from '$ScriptPath'..."
-    $script:Exiting = $true
-    try { $script:Timer.Stop() } catch { }
-    try { $script:BgTimer.Stop() } catch { }
-    try { if ($script:UI) { Stop-JoyTest; $script:UI.LogTimer.Stop(); $script:UI.Form.Close() } } catch { }
-    try { if ($script:UpdateTimer) { $script:UpdateTimer.Stop() } } catch { }
-    try { if ($script:MicStateTimer) { $script:MicStateTimer.Stop() } } catch { }
-    Save-Config
-    Apply-ProfileState -TargetProfileName ''
-    try { [PushToTalk]::Shutdown() } catch { }
-    try { $script:Mutex.ReleaseMutex() } catch { }
-    try { $script:Mutex.Dispose() } catch { }
-    $script:Mutex = $null
-    if ($script:SessionMarker) { Clear-SessionMarker }
-    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    Start-Process -FilePath $psExe -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ScriptPath)
-    $script:Tray.Visible = $false
-    $script:Tray.Dispose()
-    [System.Windows.Forms.Application]::Exit()
-}
 
 # $Silent = $true: the automatic startup check (only speaks up when an update is available; errors go to the log).
+# This edition never downloads or replaces itself: it opens the project page so you can check for a newer version.
 function Check-ForUpdate([bool]$Silent = $false) {
-    $tmp = Join-Path $script:AppDir 'RigSwitch.update.tmp'
-    try {
-        if (-not (Test-Path -LiteralPath $script:AppDir)) { New-Item -ItemType Directory -Path $script:AppDir -Force | Out-Null }
-        try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-
-        # Query string defeats GitHub's short-lived raw-file cache
-        $got = $false; $lastErr = $null
-        foreach ($u in $script:RepoScriptUrls) {
-            $url = '{0}?nocache={1}' -f $u, [DateTime]::UtcNow.Ticks
-            Write-Log ("Update check started ({0}): {1}" -f $(if ($Silent) { 'startup' } else { 'manual' }), $u)
-            try {
-                Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 20 -Headers @{ 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' } -ErrorAction Stop
-                $script:RepoScriptUrl = $u; $got = $true; break
-            } catch { $lastErr = $_ }
-        }
-        if (-not $got) { throw $lastErr }
-
-        $text = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8)
-        $remoteVer = Get-ScriptVersionFromText $text
-        if (-not $remoteVer) { throw 'The published script has no version number.' }
-        $localVer = [version]$script:AppVersion
-        Write-Log "Update check: installed v$localVer, published v$remoteVer."
-        if ($remoteVer -gt $localVer) { $script:LastUpdateResult = "v$remoteVer available (checked $(Get-Date -Format 'HH:mm'))" }
-
-        if ($remoteVer -le $localVer) {
-            Write-Log "Update check: up to date (v$localVer)."
-            $script:LastUpdateResult = "Up to date (checked $(Get-Date -Format 'HH:mm'))"
-            if (-not $Silent) {
-                [void][System.Windows.Forms.MessageBox]::Show("You're up to date.`n`nInstalled version: $localVer`nLatest published version: $remoteVer`n`n(Checked: $($script:RepoScriptUrl))", $script:AppName)
-            }
-            return
-        }
-
-        # Never replace the running script with something that does not parse
-        $tokens = $null
-        $errs = $null
-        [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errs)
-        if ($errs -and $errs.Count -gt 0) { throw 'The downloaded script failed a syntax check, so the update was skipped.' }
-
-        # Auto-update (startup check only): install without asking, but never while a profile is active
-        $auto = $Silent -and [bool]$script:AppSettings.AutoCheckUpdates -and [bool]$script:AppSettings.AutoUpdate
-        if ($auto) {
-            if ($script:ActiveProfileName) {
-                Write-Log "Auto-update to v$remoteVer postponed: profile '$($script:ActiveProfileName)' is active. It will be retried at the next start."
-                return
-            }
-            Write-Log "Auto-update: installing v$remoteVer."
-        } else {
-            $ans = [System.Windows.Forms.MessageBox]::Show(
-                "A new version is available.`n`nInstalled: $localVer`nLatest: $remoteVer`n`nDownload it and restart now?",
-                "$($script:AppName) - Update",
-                [System.Windows.Forms.MessageBoxButtons]::YesNo,
-                [System.Windows.Forms.MessageBoxIcon]::Question)
-            if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { Write-Log "Update to v$remoteVer declined."; return }
-        }
-
-        # Replace the script that is running (or the AppData copy when started via irm | iex)
-        $primary = if ($script:SourceScriptPath -and (Test-Path -LiteralPath $script:SourceScriptPath)) { $script:SourceScriptPath } else { $script:LocalPs1 }
-        [System.IO.File]::WriteAllText($primary, $text, $script:Utf8Bom)
-        # Keep the startup / shortcut copy in step as well
-        if (($primary -ine $script:LocalPs1) -and (Test-Path -LiteralPath $script:LocalPs1)) {
-            try { [System.IO.File]::WriteAllText($script:LocalPs1, $text, $script:Utf8Bom) }
-            catch { Write-Log "Could not update startup copy: $($_.Exception.Message)" }
-        }
-        Write-Log "Updated v$localVer -> v$remoteVer ($primary). Restarting."
-        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-        Restart-App $primary
-    } catch {
-        Write-Log "Update check failed: $($_.Exception.Message)"
-        $script:LastUpdateResult = "Check failed at $(Get-Date -Format 'HH:mm')"
-        if (-not $Silent) {
-            [void][System.Windows.Forms.MessageBox]::Show("Update check failed:`n$($_.Exception.Message)", $script:AppName)
-        }
-    } finally {
-        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-    }
+    if ($Silent) { return }
+    $r = [System.Windows.Forms.MessageBox]::Show(
+        "This is RigSwitch $($script:AppVersion). It doesn't download updates itself.`n`nOpen the RigSwitch page on GitHub to see whether there's a newer version?`n`nTo update: download the new RigSwitch.ps1 and run it once. It replaces the installed copy and keeps your settings.",
+        "$($script:AppName) - Updates", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Information)
+    if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { try { Start-Process $script:ProjectPage } catch { } }
 }
 
 # ---------- Configuration Management ----------
@@ -3882,7 +3778,7 @@ function Load-Config {
             }
             if ($raw -and $raw.Settings) {
                 $script:AppSettings.FirstRunDone = [bool]$raw.Settings.FirstRunDone
-                if ($null -ne $raw.Settings.AutoCheckUpdates) { $script:AppSettings.AutoCheckUpdates = [bool]$raw.Settings.AutoCheckUpdates }
+                # (update settings are ignored in this edition)
                 if ($null -ne $raw.Settings.AutoUpdate) { $script:AppSettings.AutoUpdate = [bool]$raw.Settings.AutoUpdate }
                 if ($null -ne $raw.Settings.ShowNotifications) { $script:AppSettings.ShowNotifications = [bool]$raw.Settings.ShowNotifications }
                 if ($null -ne $raw.Settings.DisplayRevertSec) { $script:AppSettings.DisplayRevertSec = [Math]::Max(5, [Math]::Min(600, [int]$raw.Settings.DisplayRevertSec)) }
@@ -8443,19 +8339,21 @@ function Show-SettingsDialog {
     $chkAuto.Text = 'Check for updates at startup'
     $chkAuto.AutoSize = $true
     $chkAuto.Location = New-Object System.Drawing.Point(16, 46)
-    $chkAuto.Checked = [bool]$script:AppSettings.AutoCheckUpdates
+    $chkAuto.Checked = $false
+    $chkAuto.Visible = $false   # this edition doesn't update itself
 
     $chkAutoInst = New-Object System.Windows.Forms.CheckBox
     $chkAutoInst.Text = 'Install updates automatically'
     $chkAutoInst.AutoSize = $true
     $chkAutoInst.Location = New-Object System.Drawing.Point(40, 70)
+    $chkAutoInst.Visible = $false
     $chkAutoInst.Checked = [bool]$script:AppSettings.AutoUpdate -and [bool]$script:AppSettings.AutoCheckUpdates
     $chkAutoInst.Enabled = $chkAuto.Checked
 
     $btnUpdate = New-Object System.Windows.Forms.Button
-    $btnUpdate.Text = 'Check for Updates...'
+    $btnUpdate.Text = 'RigSwitch on GitHub...'
     $btnUpdate.Size = New-Object System.Drawing.Size(160, 28)
-    $btnUpdate.Location = New-Object System.Drawing.Point(16, 104)
+    $btnUpdate.Location = New-Object System.Drawing.Point(16, 50)
 
     $lblVer = New-Object System.Windows.Forms.Label
     $lblVer.Text = "Installed version: $($script:AppVersion)"
@@ -12345,7 +12243,7 @@ function Initialize-ManagerWindow {
     $ui.BtnDashPause = New-UiButton 'Pause poller' 450 150 116 30
     $ui.BtnDashScan = New-UiButton 'Rescan devices' 572 150 126 30
     $ui.BtnDashTest = New-UiButton 'Controller test' 704 150 126 30
-    $ui.BtnDashUpdate = New-UiButton 'Check for updates' 836 150 140 30
+    $ui.BtnDashUpdate = New-UiButton 'RigSwitch on GitHub' 836 150 140 30
     $lpt = New-UiLabel 'Profiles' 12 192 300 20
     $lpt.Font = $ui.FontBold
     $ui.DashProfiles = New-UiListView 12 214 680 ($H - 226) @('Profile', 120, 'Status', 110, 'Controllers', 80, 'Trigger running', 130, 'Activations', 80, 'Time active', 80, 'Last active', 110) $false 'Top,Bottom,Left,Right'
@@ -14027,16 +13925,6 @@ if ($script:ProcWatchLoaded) {
 $script:StartupDone = $true
 $script:Timer.Start()
 
-# Automatic update check, once, 15 seconds after startup
-if ([bool]$script:AppSettings.AutoCheckUpdates) {
-    $script:UpdateTimer = New-Object System.Windows.Forms.Timer
-    $script:UpdateTimer.Interval = 15000
-    $script:UpdateTimer.Add_Tick({
-        $script:UpdateTimer.Stop()
-        try { Check-ForUpdate $true } catch { Write-Log "Auto update check error: $($_.Exception.Message)" }
-    })
-    $script:UpdateTimer.Start()
-}
 
 try {
     [System.Windows.Forms.Application]::Run()
