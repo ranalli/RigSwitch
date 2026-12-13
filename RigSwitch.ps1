@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.8.2'
+$script:AppVersion  = '8.8.3'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -7116,9 +7116,16 @@ function Fill-DisplayPage {
             if ($keep -and $m.Key -eq $keep) { $it.Selected = $true }
         }
     } finally { $lv.EndUpdate() }
-    $ui.DispNote.Text = "$(@($mons | Where-Object { $_.Active }).Count) of $($mons.Count) connected monitor(s) on. Every change asks you to keep it and goes back by itself after $(Format-Countdown ([int]$script:AppSettings.DisplayRevertSec)) if you can't see the screen."
+    $ui.DispOnCount = @($mons | Where-Object { $_.Active }).Count; $ui.DispTotal = $mons.Count
+    Update-DisplayNote
     Update-DisplayButtons
     Fill-DisplayLayouts
+}
+
+function Update-DisplayNote {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.DispNote) { return }
+    $ui.DispNote.Text = "$($ui.DispOnCount) of $($ui.DispTotal) connected monitor(s) on. Every change asks you to keep it and goes back by itself after $(Format-Countdown ([int]$script:AppSettings.DisplayRevertSec)) if you don't answer."
 }
 
 function Update-DisplayButtons {
@@ -8781,7 +8788,7 @@ function Fill-DisplayTrayMenu($Parent) {
             param($s, $e)
             $script:AppSettings.DisplayRevertSec = [int]$s.Tag
             Save-Config
-            if ($script:UI -and $script:UI.Ready -and $script:UI.DispRevert) { $script:UI.DispRevert.Value = [int]$s.Tag }
+            if ($script:UI -and $script:UI.Ready -and $script:UI.DispRevert) { $script:UI.DispRevert.Value = [int]$s.Tag; Update-DisplayNote }
         })
         [void]$miRev.DropDownItems.Add($mi)
     }
@@ -13250,6 +13257,7 @@ function Register-ManagerEvents {
     $ui.DispRevert.Add_ValueChanged({
         $script:AppSettings.DisplayRevertSec = [int]$script:UI.DispRevert.Value
         Save-Config
+        Update-DisplayNote
     })
     $ui.BtnDispWin.Add_Click({ try { Start-Process 'ms-settings:display' } catch { } })
     $ui.BtnDispOn.Add_Click({
