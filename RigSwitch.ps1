@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.5.2'
+$script:AppVersion  = '8.6.0'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -6313,12 +6313,79 @@ function Get-FreeJoyId([int[]]$Used) {
     return $null
 }
 
+# ---------- XInput and Steam Input awareness ----------
+# Xbox-style pads are read by most games through XInput, not DirectInput: check XInput before calling one "not seen"
+function Get-XInputSlots {
+    if (-not $script:DarkUiOk) { return $null }
+    try { return @([RigSwitchUi.XInputProbe]::ConnectedSlots()) } catch { return $null }
+}
+
+# Controllers that games normally reach through XInput (Microsoft's Xbox driver, or an Xbox pad over Bluetooth)
+function Test-IsXInputController($Dev) {
+    if (-not $Dev) { return $false }
+    if ([string]$Dev.Connection -like '*XInput*') { return $true }
+    return ([string]$Dev.VidPid -like 'VID_045E&*' -and $Dev.IsGameController)
+}
+
+# Steam's virtual controller (present while Steam Input is feeding a game)
+$script:SteamVirtualVidPid = 'VID_28DE&PID_11FF'
+
+# Steam Input state: running, virtual pad present, and which controller families have Steam Input turned on.
+# None of this proves Steam is using a particular pad right now; the virtual pad is the strongest sign.
+$script:SteamInfoCache = $null
+$script:SteamInfoAt = [DateTime]::MinValue
+function Get-SteamInputInfo([switch]$Fresh) {
+    if (-not $Fresh -and $script:SteamInfoCache -and ([DateTime]::UtcNow - $script:SteamInfoAt).TotalSeconds -lt 10) { return $script:SteamInfoCache }
+    $info = [ordered]@{ Running = $false; VirtualPad = $false; Xbox = $null; PlayStation = $null; Switch = $null; Generic = $null; ConfigFound = $false }
+    $info.Running = [bool](Get-Process -Name steam -ErrorAction SilentlyContinue)
+    try {
+        $info.VirtualPad = [bool](@(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { (ConvertTo-VidPid $_.InstanceId) -eq $script:SteamVirtualVidPid }).Count)
+    } catch { }
+    try {
+        $steamPath = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath
+        $cfg = Join-Path ($steamPath -replace '/', '\') 'config\config.vdf'
+        if (Test-Path -LiteralPath $cfg) {
+            $text = [System.IO.File]::ReadAllText($cfg)
+            $info.ConfigFound = $true
+            foreach ($pair in @(@('Xbox', 'SteamController_XBoxSupport'), @('PlayStation', 'SteamController_PSSupport'), @('Switch', 'SteamController_SwitchSupport'), @('Generic', 'SteamController_GenericGamepadSupport'))) {
+                if ($text -match ('"' + $pair[1] + '"\s+"(\d+)"')) { $info[$pair[0]] = [int]$Matches[1] }
+            }
+        }
+    } catch { }
+    $script:SteamInfoCache = [pscustomobject]$info
+    $script:SteamInfoAt = [DateTime]::UtcNow
+    return $script:SteamInfoCache
+}
+
+function Get-SteamInputText {
+    $s = Get-SteamInputInfo
+    if (-not $s.Running) { return 'Steam Input: Steam is not running.' }
+    $on = @()
+    foreach ($k in @('Xbox', 'PlayStation', 'Switch', 'Generic')) { if ($s.$k -gt 0) { $on += $(if ($k -eq 'Generic') { 'generic pads' } else { $k }) } }
+    $fam = if ($on.Count) { "turned on for $($on -join ', ')" } elseif ($s.ConfigFound) { 'not turned on for any controller type' } else { 'settings not found' }
+    $live = if ($s.VirtualPad) { 'virtual pad ACTIVE (Steam is feeding a game, which sees the virtual pad instead of the real one)' } else { 'no virtual pad right now' }
+    return "Steam Input: $live; $fam."
+}
+
+function Update-SteamInputNote {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.JoyHint) { return }
+    $ui.JoyHint.Text = "$($ui.JoyHintBase)   $(Get-SteamInputText)"
+}
+
 function Get-JoyIdRows {
     $roots = @(Get-JoyTableRoots)
     $table = Read-JoyTable $roots[0]
     $games = @($script:DeviceCache | Where-Object { $_ -and $_.IsGameController })
     $rows = [System.Collections.Generic.List[object]]::new()
     $diSees = Get-DirectInputVidPids
+    $xSlots = Get-XInputSlots
+    # Bluetooth pairings of a controller that is plugged in by USB right now: idle, not a problem
+    # (matched by model: the same pad has a different PID over USB and Bluetooth, e.g. Elite Series 2 0B00 / 0B22)
+    $modelOf = { param($g) $k = Get-KnownControllerName ([string]$g.VidPid); if ($k) { $k } else { [string]$g.ActualProductName } }
+    $usbModels = @{}
+    foreach ($g in @($games | Where-Object { $_.Status -eq 'Enabled' -and [string]$_.Connection -like 'USB*' })) { $usbModels[(& $modelOf $g)] = $true }
+    $isIdleBt = { param($g) ([string]$g.Connection -like 'Bluetooth*') -and $usbModels.ContainsKey((& $modelOf $g)) }
     $slotsByVp = @{}
 
     for ($slot = 1; $slot -le 16; $slot++) {
@@ -6389,6 +6456,15 @@ function Get-JoyIdRows {
         if ($counted[$vp] -gt $have) {
             if ($null -ne $diSees -and @($diSees | Where-Object { $_ -eq $vp }).Count -gt 0) {
                 $rows.Add([pscustomobject]@{ Slot = 0; VidPid = $vp; Kind = 'NoIdOk'; Status = 'No ID yet - games can see it'; Name = [string]$g.ActualProductName; Sees = 'DirectInput: yes'; Users = (Get-DeviceUsers ([string]$g.InstanceId)); Devices = @($g) })
+            } elseif ($vp -eq $script:SteamVirtualVidPid) {
+                $rows.Add([pscustomobject]@{ Slot = 0; VidPid = $vp; Kind = 'Virtual'; Status = 'Steam Input virtual pad (made by Steam while it feeds a game)'; Name = 'Steam Virtual Gamepad'; Sees = ''; Users = ''; Devices = @($g) })
+            } elseif (& $isIdleBt $g) {
+                $rows.Add([pscustomobject]@{ Slot = 0; VidPid = $vp; Kind = 'Idle'; Status = 'Bluetooth pairing - idle while connected by USB'; Name = [string]$g.ActualProductName; Sees = 'in use over USB'; Users = (Get-DeviceUsers ([string]$g.InstanceId)); Devices = @($g) })
+            } elseif ((Test-IsXInputController $g) -and $null -ne $xSlots -and $xSlots.Count -gt 0) {
+                $slotTxt = if ($xSlots.Count -eq 1) { "slot $($xSlots[0])" } else { "slots $($xSlots -join ', ')" }
+                $rows.Add([pscustomobject]@{ Slot = 0; VidPid = $vp; Kind = 'XInputOk'; Status = "OK - games see it through XInput ($slotTxt)"; Name = [string]$g.ActualProductName; Sees = "XInput: yes ($slotTxt)"; Users = (Get-DeviceUsers ([string]$g.InstanceId)); Devices = @($g) })
+            } elseif ((Test-IsXInputController $g) -and $null -ne $xSlots) {
+                $rows.Add([pscustomobject]@{ Slot = 0; VidPid = $vp; Kind = 'Missing'; Status = 'NOT SEEN BY GAMES (no XInput controller connected) - click Diagnose'; Name = [string]$g.ActualProductName; Sees = 'XInput: NO'; Users = (Get-DeviceUsers ([string]$g.InstanceId)); Devices = @($g) })
             } else {
                 $diText = if ($null -eq $diSees) { '' } else { 'DirectInput: NO' }
                 $cl = @($clashes | Where-Object { $_.Device.InstanceId -eq $g.InstanceId } | Select-Object -First 1)
@@ -8149,6 +8225,25 @@ namespace RigSwitchUi
         }
     }
 
+    // XInput slots in use (Xbox-style controllers that games can read)
+    public static class XInputProbe
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct XState { public uint Packet; public ushort Buttons; public byte LT; public byte RT; public short LX; public short LY; public short RX; public short RY; }
+        [DllImport("xinput1_4.dll")] static extern int XInputGetState(int index, out XState state);
+
+        public static int[] ConnectedSlots()
+        {
+            System.Collections.Generic.List<int> r = new System.Collections.Generic.List<int>();
+            for (int i = 0; i < 4; i++)
+            {
+                XState s;
+                try { if (XInputGetState(i, out s) == 0) r.Add(i + 1); } catch { break; }
+            }
+            return r.ToArray();
+        }
+    }
+
     // Taskbar identity: without this Windows groups the window under powershell.exe and shows its icon
     [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IPropertyStoreW
@@ -8886,6 +8981,7 @@ function Fill-ControllerList([switch]$FromProfile) {
             if (-not $ui.CtlAllHid.Checked -and -not $d.IsGameController) { continue }
             if ($d.Kind -in @('Keyboard', 'Mouse')) { continue }   # never let a profile disable a keyboard or mouse
             if (Test-DeviceHidden $id) { continue }                 # hidden with Hide from profiles
+            if ([string]$d.VidPid -eq 'VID_28DE&PID_11FF') { continue }   # Steam Input's virtual pad: disabling it would break Steam Input
             $rows += ,@($id, $false); $added[$id] = $true
         }
         foreach ($r in $rows) {
@@ -9826,6 +9922,7 @@ function Fill-JoyIdList {
                 'Missing'   { $it.SubItems[1].ForeColor = $script:Theme.Bad }
                 'Clash'     { $it.SubItems[1].ForeColor = $script:Theme.Bad }
                 'NoIdOk'    { $it.SubItems[1].ForeColor = $script:Theme.Ok }
+                'XInputOk'  { $it.SubItems[1].ForeColor = $script:Theme.Ok }
                 'Duplicate' { $it.SubItems[1].ForeColor = $script:Theme.Warn }
                 'Stale'     { $it.SubItems[1].ForeColor = $script:Theme.Warn }
                 'Partial'   { $it.SubItems[1].ForeColor = $script:Theme.Warn }
@@ -9851,7 +9948,11 @@ function Fill-JoyIdList {
     if ($noid.Count -gt 0) { $lines += "$((@($noid | ForEach-Object { $_.Name })) -join ', ') can be seen by games but has no joy.cpl ID yet. Opening Game Controllers usually assigns one." }
     if ($warn.Count -gt 0) { $lines += "$($warn.Count) leftover ID(s) for controllers that aren't connected or are listed twice. Fix problems clears them." }
     if ($res.Count -gt 0) { $lines += "$($res.Count) ID(s) belong to controllers a profile has disabled, so they can't be tested now. Activate the profile that uses them to check them." }
+    $xok = @($rows | Where-Object { $_.Kind -eq 'XInputOk' })
     if ($lines.Count -eq 0) { $lines += 'No problems found. Every connected controller has a working ID.' }
+    if ($xok.Count -gt 0) { $lines += "$((@($xok | ForEach-Object { $_.Name }) | Select-Object -Unique) -join ', '): Xbox-style, read by games through XInput, so it needs no joy.cpl ID." }
+    $consolePads = @($script:DeviceCache | Where-Object { $_ -and $_.IsGameController -and ((Test-IsXInputController $_) -or [string]$_.VidPid -like 'VID_054C&*' -or [string]$_.VidPid -like 'VID_057E&*' -or [string]$_.VidPid -like 'VID_28DE&*') })
+    if ($consolePads.Count -gt 0) { $lines += (Get-SteamInputText) }
     $ui.IdProblems.Text = $lines -join "`n"
     $ui.IdProblems.ForeColor = if ($bad.Count -gt 0) { $script:Theme.Bad } elseif ($warn.Count -gt 0) { $script:Theme.Warn } else { $script:Theme.Ok }
     $ui.BtnIdFix.Enabled = ($bad.Count + $warn.Count) -gt 0
@@ -10634,6 +10735,7 @@ function Update-JoyReaderUi {
 }
 
 function Start-JoyTest([switch]$Force) {
+    try { Update-SteamInputNote } catch { }
     $ui = $script:UI
     if (-not $script:JoyAvailable) { return }
     if ($ui.JoyUserStopped -and -not $Force) { Update-JoyReaderUi; return }   # stopped by the user: stay stopped
@@ -11224,6 +11326,8 @@ function Initialize-ManagerWindow {
     $ui.JoyReaderState = New-UiLabel 'Reader: not started' 920 48 172 20
     $ui.JoyReaderState.Font = $ui.FontBold; $ui.JoyReaderState.ForeColor = $script:Theme.Muted
     $jh = New-UiLabel "Reads controllers directly, so it keeps working while a game has focus. Controllers disabled by the active profile won't appear. Xbox-style controllers also get a rumble test." 12 78 ($W - 24) 20 'Top,Left,Right'
+    $ui.JoyHint = $jh; $ui.JoyHintBase = 'Reads controllers directly (works while a game has focus). Profile-disabled controllers won''t appear.'
+    $jh.AutoEllipsis = $true
     $jh.ForeColor = $script:Theme.Muted
     $evW = 340
     $ui.JoyPanel = New-Object System.Windows.Forms.Panel
