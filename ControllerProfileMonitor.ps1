@@ -36,13 +36,12 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.3.1'
+$script:AppVersion  = '8.3.2'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 # The old file name is tried if RigSwitch.ps1 isn't published yet.
 $script:RepoScriptUrls = @(
-    'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1',
-    'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/ControllerProfileMonitor.ps1'
+    'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1'
 )
 $script:RepoScriptUrl = $script:RepoScriptUrls[0]
 $script:AppDir      = Join-Path $env:LOCALAPPDATA 'RigSwitch'
@@ -3362,7 +3361,7 @@ function Show-FirstRunDialog {
     $d.StartPosition = 'CenterScreen'
     $d.TopMost = $true
     $d.ClientSize = New-Object System.Drawing.Size(420, 298)
-    try { $d.Icon = $script:Tray.Icon } catch { }
+    try { $d.Icon = $script:WindowIcon } catch { }
 
     $lbl = New-Object System.Windows.Forms.Label
     $lbl.Text = "Welcome to $($script:AppName).  A tray app that switches your controllers, companion apps, audio devices and mic hotkeys per game profile.  Thank you for downloading! You can access the app any time via your systray.`n`nIt was saved to $($script:AppDir) and a shortcut was added to your Desktop.`n`nChoose your first-run settings (you can change them later in Settings):"
@@ -7213,7 +7212,7 @@ function Show-SettingsDialog {
     $dlg.MaximizeBox = $false
     $dlg.StartPosition = 'CenterScreen'
     $dlg.TopMost = $true
-    try { $dlg.Icon = $script:Tray.Icon } catch { }
+    try { $dlg.Icon = $script:WindowIcon } catch { }
     $dlg.ClientSize = New-Object System.Drawing.Size(390, 462)
 
     $chkStartup = New-Object System.Windows.Forms.CheckBox
@@ -7893,10 +7892,89 @@ namespace RigSwitchUi
             if (h != IntPtr.Zero) SetWindowTheme(h, name, null);
         }
     }
+
+    // Taskbar identity: without this Windows groups the window under powershell.exe and shows its icon
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStoreW
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int GetAt(uint index, out PropKey key);
+        [PreserveSig] int GetValue(ref PropKey key, out PropVar value);
+        [PreserveSig] int SetValue(ref PropKey key, ref PropVar value);
+        [PreserveSig] int Commit();
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct PropKey { public Guid Fmtid; public uint Pid; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct PropVar { public ushort Vt; public ushort R1, R2, R3; public IntPtr P; public IntPtr P2; }
+
+    public static class AppIdentity
+    {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+        [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStoreW store);
+        [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVar pv);
+        static readonly Guid AppModel = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+
+        public static bool SetProcess(string appId) { return SetCurrentProcessExplicitAppUserModelID(appId) == 0; }
+
+        static void Put(IPropertyStoreW store, uint pid, string value)
+        {
+            PropKey k = new PropKey(); k.Fmtid = AppModel; k.Pid = pid;
+            PropVar v = new PropVar(); v.Vt = 31; v.P = Marshal.StringToCoTaskMemUni(value);   // VT_LPWSTR
+            try { store.SetValue(ref k, ref v); } finally { PropVariantClear(ref v); }
+        }
+
+        // Sets the window's AppUserModel ID plus what a pinned taskbar button should start and show
+        public static bool SetWindow(IntPtr hwnd, string appId, string relaunchCommand, string iconResource, string displayName)
+        {
+            Guid iid = typeof(IPropertyStoreW).GUID;
+            IPropertyStoreW store;
+            if (SHGetPropertyStoreForWindow(hwnd, ref iid, out store) != 0 || store == null) return false;
+            try
+            {
+                if (!string.IsNullOrEmpty(relaunchCommand))
+                {
+                    Put(store, 2, relaunchCommand);   // RelaunchCommand
+                    Put(store, 3, iconResource);      // RelaunchIconResource
+                    Put(store, 4, displayName);       // RelaunchDisplayNameResource
+                }
+                Put(store, 5, appId);                 // ID (set last)
+                store.Commit();
+                return true;
+            }
+            finally { Marshal.ReleaseComObject(store); }
+        }
+    }
 }
 '@
 $script:DarkUiOk = $false
 try { [void](Import-CachedType 'DarkUi' $script:DarkUiSource @() 'RigSwitchUi.DarkUi'); $script:DarkUiOk = $true } catch { Write-Log "Dark mode helpers unavailable: $($_.Exception.Message)" 'Debug' }
+
+# Give the app its own taskbar identity (otherwise its windows show as PowerShell)
+$script:AppUserModelId = 'Ranalli.RigSwitch'
+if ($script:DarkUiOk) { try { [void][RigSwitchUi.AppIdentity]::SetProcess($script:AppUserModelId) } catch { } }
+
+# Window icon from the 32 px frame (the 16 px tray icon looks blurry when Windows scales it up for the taskbar)
+$script:WindowIcon = $script:Tray.Icon
+try {
+    $wb = if (Test-Path -LiteralPath $script:BaseIconIco) { [System.IO.File]::ReadAllBytes($script:BaseIconIco) } else { [Convert]::FromBase64String($script:EmbeddedIcoBase64) }
+    $wbmp = Get-IcoFrameBitmap $wb 32
+    $script:WindowIcon = Convert-BitmapToIcon $wbmp 32
+    $wbmp.Dispose()
+} catch { }
+
+# Pinned-button details for the manager window: start the installed copy, show the RigSwitch icon and name
+function Set-WindowAppIdentity($Form) {
+    if (-not $script:DarkUiOk) { return }
+    try {
+        Ensure-AppIcon
+        $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $cmd = '"{0}" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{1}"' -f $ps, $script:LocalPs1
+        [void][RigSwitchUi.AppIdentity]::SetWindow($Form.Handle, $script:AppUserModelId, $cmd, "$($script:AppIconIco),0", $script:AppName)
+    } catch { Write-Log "Taskbar identity error: $($_.Exception.Message)" 'Debug' }
+}
 
 function Test-WindowsDarkMode {
     try { return ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop).AppsUseLightTheme -eq 0) } catch { return $false }
@@ -8046,6 +8124,7 @@ function Set-ModernStyle($Root) {
     $lightBacks = @([System.Drawing.SystemColors]::Control, [System.Drawing.SystemColors]::Window, $white, [System.Drawing.SystemColors]::ButtonFace)
     $darkTexts = @([System.Drawing.SystemColors]::ControlText, [System.Drawing.SystemColors]::WindowText, [System.Drawing.Color]::Black, [System.Drawing.Color]::FromArgb(25, 30, 40), [System.Drawing.Color]::FromArgb(30, 34, 42))
     if ($Root -is [System.Windows.Forms.Form]) {
+        if ($script:WindowIcon) { try { $Root.Icon = $script:WindowIcon } catch { } }
         $Root.BackColor = $(if ($dark) { $T.Page } else { $white })
         $Root.ForeColor = $T.Text
         $Root.Remove_Shown($script:DarkShown); $Root.Add_Shown($script:DarkShown)
@@ -10538,7 +10617,7 @@ function Initialize-ManagerWindow {
     $f.StartPosition = 'CenterScreen'
     $f.Font = $ui.Font
     $f.ShowInTaskbar = $true
-    try { $f.Icon = $script:Tray.Icon } catch { }
+    try { $f.Icon = $script:WindowIcon } catch { }
 
     # ----- Header -----
     $hdr = New-Object System.Windows.Forms.Panel
@@ -11022,6 +11101,8 @@ function Initialize-ManagerWindow {
     Set-UiTips
     Register-ManagerEvents
     Set-ModernStyle $f
+    $f.Add_HandleCreated({ param($s, $e) Set-WindowAppIdentity $s })
+    if ($f.IsHandleCreated) { Set-WindowAppIdentity $f }
     Update-NavSelection
     Update-SegmentBar
     $ui.Ready = $true
