@@ -4,13 +4,13 @@
 
 A lightweight Windows system tray utility that switches your rig to match the game you're running: game controllers (VIRPIL, Simucube, Heusinkveld, Xbox, PlayStation and more), companion apps (such as **JoyToKey**, **SimHub** or **VoiceAttack**), default audio devices and audio mirroring, microphone hotkeys, keyboard and mouse settings, VR and performance tweaks. It's all one open PowerShell script.
 
-**Current version: 8.7.2**
+**Current version: 8.7.3**
 
 ## Quick Start
 
 ### Option 1: Run directly from PowerShell
 ```powershell
-Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1'' | iex"'
+Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/RigSwitch/refs/heads/main/RigSwitch.ps1'' | iex"'
 ```
 Accept the UAC prompt. Avoid launching this through `Win + R`, which is more likely to trigger antivirus warnings.
 
@@ -19,7 +19,7 @@ Accept the UAC prompt. Avoid launching this through `Win + R`, which is more lik
 $dir = Join-Path $env:LOCALAPPDATA 'RigSwitch'
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
 $ps1 = Join-Path $dir 'RigSwitch.ps1'
-Invoke-RestMethod 'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1' -OutFile $ps1
+Invoke-RestMethod 'https://raw.githubusercontent.com/ranalli/RigSwitch/refs/heads/main/RigSwitch.ps1' -OutFile $ps1
 Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ps1`""
 ```
 
