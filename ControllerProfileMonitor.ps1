@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.3.0'
+$script:AppVersion  = '8.3.1'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 # The old file name is tried if RigSwitch.ps1 isn't published yet.
@@ -6814,7 +6814,7 @@ function Show-UnplugCleanup($Row) {
                 & $c.Finish $hid
             } else {
                 $c.State.Text = "Waiting for $($c.Name) to be plugged back in..."
-                $c.State.ForeColor = $script:Theme.Accent
+                $c.State.ForeColor = $script:Theme.Accent2Text
             }
         }
     }
@@ -7925,6 +7925,26 @@ $script:LvHeaderPaint = {
 }
 $script:LvDefaultDraw = { param($s, $e) $e.DrawDefault = $true }
 
+function Get-ColorLuminance([System.Drawing.Color]$C) {
+    $f = { param($v) $v = $v / 255.0; if ($v -le 0.03928) { $v / 12.92 } else { [Math]::Pow(($v + 0.055) / 1.055, 2.4) } }
+    return 0.2126 * (& $f $C.R) + 0.7152 * (& $f $C.G) + 0.0722 * (& $f $C.B)
+}
+
+function Get-ContrastRatio([System.Drawing.Color]$A, [System.Drawing.Color]$B) {
+    $la = Get-ColorLuminance $A; $lb = Get-ColorLuminance $B
+    return ([Math]::Max($la, $lb) + 0.05) / ([Math]::Min($la, $lb) + 0.05)
+}
+
+# The colour actually behind a control (walks up through transparent parents)
+function Get-EffectiveBackColor($Control) {
+    $c = $Control
+    while ($c) {
+        if ($c.BackColor.A -eq 255) { return $c.BackColor }
+        $c = $c.Parent
+    }
+    return $script:Theme.Page
+}
+
 function Test-ExplicitColor($Control, [string]$Which) {
     try { return [bool]$Control.GetType().GetMethod("ShouldSerialize$Which", [System.Reflection.BindingFlags]'Instance,NonPublic,Public').Invoke($Control, @()) } catch { return $false }
 }
@@ -7944,6 +7964,11 @@ function Set-NativeDark($Root) {
     while ($stack.Count -gt 0) {
         $c = $stack.Pop()
         try {
+            if ($c -is [System.Windows.Forms.UpDownBase]) {
+                $c.BackColor = $script:Theme.Surface; $c.ForeColor = $script:Theme.Text
+                foreach ($ch in $c.Controls) { $ch.BackColor = $script:Theme.Surface; $ch.ForeColor = $script:Theme.Text }
+                [RigSwitchUi.DarkUi]::Theme($c.Handle, 'DarkMode_Explorer')
+            }
             if ($c -is [System.Windows.Forms.ComboBox]) { [RigSwitchUi.DarkUi]::Theme($c.Handle, 'DarkMode_CFD') }
             elseif ($c -is [System.Windows.Forms.ListView]) { [RigSwitchUi.DarkUi]::Theme($c.Handle, 'DarkMode_Explorer'); [RigSwitchUi.DarkUi]::ListViewHeader($c.Handle, 'DarkMode_ItemsView') }
             elseif ($c -is [System.Windows.Forms.TreeView] -or $c -is [System.Windows.Forms.TextBoxBase] -or $c -is [System.Windows.Forms.ListBox] -or
@@ -8064,6 +8089,9 @@ function Set-ModernStyle($Root) {
                 $c.BackColor = $T.Surface; $c.ForeColor = $T.Text
                 if ($c -is [System.Windows.Forms.ComboBox]) { $c.FlatStyle = 'Flat' }
             }
+        } elseif ($c -is [System.Windows.Forms.GroupBox]) {
+            # With visual styles a GroupBox caption ignores an inherited colour and uses the (dark) theme text
+            $c.ForeColor = $T.Text
         } elseif ($c -is [System.Windows.Forms.LinkLabel]) {
             if ($dark) { $c.LinkColor = $T.Accent2Text; $c.ActiveLinkColor = $T.Accent2; $c.VisitedLinkColor = $T.Accent2Text }
         } elseif ($c -is [System.Windows.Forms.ToolStrip]) {
@@ -8072,6 +8100,27 @@ function Set-ModernStyle($Root) {
         } elseif ($c -is [System.Windows.Forms.Panel] -and $c.BorderStyle -eq 'Fixed3D') {
             $c.BorderStyle = 'FixedSingle'
         }
+        foreach ($ch in $c.Controls) { $stack.Push($ch) }
+    }
+    if ($dark) { Repair-DarkContrast $Root }
+}
+
+# Dark mode safety net: any text that ends up too dark to read on its background is switched to the theme text colour
+function Repair-DarkContrast($Root) {
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Root)
+    while ($stack.Count -gt 0) {
+        $c = $stack.Pop()
+        try {
+            $isText = ($c -is [System.Windows.Forms.Label] -or $c -is [System.Windows.Forms.CheckBox] -or $c -is [System.Windows.Forms.RadioButton] -or $c -is [System.Windows.Forms.GroupBox])
+            if ($isText -and -not ($c.Parent -and $c.Parent.Tag -eq 'header') -and $c.Text) {
+                $bg = Get-EffectiveBackColor $c
+                if ((Get-ContrastRatio $c.ForeColor $bg) -lt 3.5) { $c.ForeColor = $script:Theme.Text }
+            }
+            if ($c -is [System.Windows.Forms.ListView]) {
+                foreach ($it in $c.Items) { if ((Get-ContrastRatio $it.ForeColor $c.BackColor) -lt 3.5) { $it.ForeColor = $script:Theme.Text } }
+            }
+        } catch { }
         foreach ($ch in $c.Controls) { $stack.Push($ch) }
     }
 }
@@ -8205,7 +8254,7 @@ function Update-SegmentBar {
     foreach ($k in $ui.SegItems.Keys) {
         $it = $ui.SegItems[$k]; $sel = ($k -eq $cur)
         $it.Label.Font = if ($sel) { $ui.FontBold } else { $ui.Font }
-        $it.Label.ForeColor = if (-not $t.Enabled) { $script:Theme.Border } elseif ($sel) { $script:Theme.Accent2Text } else { $script:Theme.Muted }
+        $it.Label.ForeColor = if (-not $t.Enabled) { $(if ($script:IsDark) { [System.Drawing.Color]::FromArgb(100, 106, 100) } else { [System.Drawing.Color]::FromArgb(160, 168, 160) }) } elseif ($sel) { $script:Theme.Accent2Text } else { $script:Theme.Muted }
         $pageBg = if ($script:IsDark) { $script:Theme.Page } else { [System.Drawing.Color]::White }
         $it.Under.BackColor = if ($sel -and $t.Enabled) { $script:Theme.Accent2 } else { $pageBg }
     }
@@ -8610,7 +8659,7 @@ function Start-AwakeCheck {
     $script:AwakeWatch = @{ Watcher = $w; Until = [DateTime]::UtcNow.AddSeconds(10) }
     $ui.BtnDevAwake.Enabled = $false
     $ui.DevAwakeNote.Text = 'Watching input for 10 s. Leave the keyboard, mouse and controllers alone...'
-    $ui.DevAwakeNote.ForeColor = $script:Theme.Accent
+    $ui.DevAwakeNote.ForeColor = $script:Theme.Accent2Text
     $t = New-Object System.Windows.Forms.Timer
     $t.Interval = 500
     $t.Add_Tick({
@@ -9578,8 +9627,8 @@ function Fill-UsbTree {
                 $tn = New-Object System.Windows.Forms.TreeNode($label)
                 $tn.Tag = $Id
                 $tn.ToolTipText = "$Id`n$($n.Location)"
-                if ($isGame) { $tn.ForeColor = $script:Theme.Accent; $tn.BackColor = $script:Theme.AccentBg }
-                elseif ($isHub) { $tn.ForeColor = [System.Drawing.Color]::FromArgb(120, 80, 0) }
+                if ($isGame) { $tn.ForeColor = $script:Theme.Accent2Text; $tn.BackColor = $script:Theme.AccentBg }
+                elseif ($isHub) { $tn.ForeColor = $(if ($script:IsDark) { [System.Drawing.Color]::FromArgb(230, 170, 80) } else { [System.Drawing.Color]::FromArgb(120, 80, 0) }) }
                 elseif ($n.Problem -eq 22) { $tn.ForeColor = $script:Theme.Muted }
                 [void]$ParentNodes.Add($tn)
                 if ($hasGame) { $tn.Expand() }
@@ -10493,7 +10542,7 @@ function Initialize-ManagerWindow {
 
     # ----- Header -----
     $hdr = New-Object System.Windows.Forms.Panel
-    $hdr.Size = UiSz 1316 68; $hdr.BackColor = $script:Theme.Grad1
+    $hdr.Size = UiSz 1316 68; $hdr.BackColor = $script:Theme.Grad1; $hdr.Tag = 'header'
     Set-DoubleBuffered $hdr
     $hdr.Add_Paint($script:HeaderPaint)
     $hdr.Add_Resize({ param($s, $e) $s.Invalidate($true) })
@@ -10899,7 +10948,7 @@ function Initialize-ManagerWindow {
     $ui.LogAuto.Text = 'Refresh automatically'; $ui.LogAuto.Location = UiPt 522 15; $ui.LogAuto.Size = UiSz 180 22; $ui.LogAuto.Checked = $true
     $ui.LogBox = New-Object System.Windows.Forms.TextBox
     $ui.LogBox.Multiline = $true; $ui.LogBox.ReadOnly = $true; $ui.LogBox.ScrollBars = 'Both'; $ui.LogBox.WordWrap = $false
-    $ui.LogBox.Font = New-Object System.Drawing.Font('Consolas', 9); $ui.LogBox.BackColor = [System.Drawing.Color]::FromArgb(250, 250, 251)
+    $ui.LogBox.Font = New-Object System.Drawing.Font('Consolas', 9); $ui.LogBox.BackColor = $script:Theme.Surface; $ui.LogBox.ForeColor = $script:Theme.Text
     $ui.LogBox.Location = UiPt 12 48; $ui.LogBox.Size = UiSz ($W - 24) ($H - 60); $ui.LogBox.Anchor = 'Top,Bottom,Left,Right'
     $cLog.Controls.AddRange(@($ui.BtnLogRefresh, $ui.BtnLogFolder, $ui.BtnLogClear, $ll, $ui.LogLevel, $ui.LogAuto, $ui.LogBox))
     $ui.LogTimer = New-Object System.Windows.Forms.Timer
