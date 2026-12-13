@@ -1,27 +1,43 @@
-# Controller Profile Monitor (`ControllerProfileMonitor.ps1`)
+# RigSwitch (`RigSwitch.ps1`)
+
+<img src="RigSwitch.png" width="96" alt="RigSwitch icon">
+
+*Formerly **Controller Profile Monitor** (`ControllerProfileMonitor.ps1`).*
 
 A lightweight Windows system tray utility that automatically manages custom HID game controller profiles (such as VIRPIL, Simucube, or Heusinkveld setups), companion apps (such as **JoyToKey**, **SimHub**, or **VoiceAttack**), Windows default audio devices, and microphone hotkeys based on which trigger executables are running.
 
-**Current version: 7.1.0**
+**Current version: 8.3.1**
 
 ## Quick Start
 
 ### Option 1: Run directly from PowerShell
 ```powershell
-Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/ControllerProfileMonitor.ps1'' | iex"'
+Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1'' | iex"'
 ```
 Accept the UAC prompt. Avoid launching this through `Win + R`, which is more likely to trigger antivirus warnings.
 
 ### Option 2: Local script (antivirus-friendly)
 ```powershell
-$dir = Join-Path $env:LOCALAPPDATA 'SCMonitor'
+$dir = Join-Path $env:LOCALAPPDATA 'RigSwitch'
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
-$ps1 = Join-Path $dir 'ControllerProfileMonitor.ps1'
-Invoke-RestMethod 'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/ControllerProfileMonitor.ps1' -OutFile $ps1
+$ps1 = Join-Path $dir 'RigSwitch.ps1'
+Invoke-RestMethod 'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1' -OutFile $ps1
 Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ps1`""
 ```
 
 You can also download the `.ps1` manually and run it with the same `-File` command.
+
+## Renamed in 8.0: Controller Profile Monitor is now RigSwitch
+
+The app now handles much more than controllers: audio, mirroring, mic hotkeys, performance and joystick repair. So it has a new name and icon. Nothing changes in how it works.
+
+The first time 8.0 runs, it moves your existing setup over automatically:
+- **Settings:** profiles, settings, logs and backups are copied from `%LOCALAPPDATA%\RigSwitch` to `%LOCALAPPDATA%\RigSwitch`.
+- **Startup task:** the `ControllerProfileMonitor` task is replaced by a `RigSwitch` task.
+- **Desktop shortcut:** the **Controller Profile Monitor** shortcut is replaced by a **RigSwitch** shortcut with the new icon.
+- **Old folder:** kept as a backup, with a `MOVED TO RigSwitch.txt` note. Delete it whenever you like.
+
+Old copies that check for updates still find the new version, because it is also published under the old file name (see *Publishing a new version*). An old copy and RigSwitch can never run at the same time.
 
 ## Features
 
@@ -37,20 +53,20 @@ You can also download the `.ps1` manually and run it with the same `-File` comma
 - **Automated profile management:** Polls running processes every 3 seconds. When a profile's trigger executable (`.exe`) is running, the script enables that profile's HID game controllers, disables the other managed controllers, and launches its secondary apps. When the trigger closes, the profile is deactivated and its secondary apps are closed.
 - **Audio device switching:** Each profile can set the Windows default **output** (playback) and **input** (recording) device. A **main default** output/input is restored whenever no trigger executable is running and no profile is active.
 - **Mic hotkeys (new in v6):** Control any number of audio inputs (microphones, line-in, etc.) with system-wide hotkeys in one of three modes: **Push-to-Talk**, **Push-to-Mute**, or **Toggle**. Supports unlimited hotkeys, modifier combinations, mouse buttons, and a 0–1000 ms release delay. Can be set globally and overridden per profile.
-- **First-run setup (new in v6):** On first launch, saves a copy of the script to `%LOCALAPPDATA%\SCMonitor`, creates a Desktop shortcut, and shows a Welcome window for startup and update options.
+- **First-run setup (new in v6):** On first launch, saves a copy of the script to `%LOCALAPPDATA%\RigSwitch`, creates a Desktop shortcut, and shows a Welcome window for startup and update options.
 - **Updates (new in v6):** Checks GitHub for a newer version, either on demand or automatically at startup. It updates itself after asking, or without asking if you turn on automatic installs.
 - **Settings and logging (new in v6):** A Settings window for startup, updates, and the log level (**Disabled**, **Info**, or **Debug**).
 - **Interactive setup and device picker:** A guided wizard and tray menu let you create and manage profiles, pick controllers by their USB/bus-reported product names (with `[Enabled]`/`[Disabled]` status), and toggle profiles manually on demand.
 - **Auto-elevation and stealth:** Requests Administrator privileges automatically (required for PnP device control and the scheduled task) and hides the PowerShell console.
-- **Persistent startup:** Registers an elevated Scheduled Task (`ControllerProfileMonitor`) that starts the app at logon without a UAC prompt.
+- **Persistent startup:** Registers an elevated Scheduled Task (`RigSwitch`) that starts the app at logon without a UAC prompt.
 - **Safety:** Enforces single-instance execution. On exit it returns to the idle state and unmutes any inputs it was controlling (see [How It Works](#how-it-works)).
 
 ### First run
 
 The first time the app starts, it:
 
-1. Saves a copy of itself to `%LOCALAPPDATA%\SCMonitor\ControllerProfileMonitor.ps1`. If it was started with `irm | iex`, it saves the code it is running, or downloads it from GitHub if that is not available. If the copy can't be saved (for example, when offline), setup is tried again on the next launch.
-2. Creates a **Controller Profile Monitor** shortcut on your Desktop. The shortcut starts the local copy. Expect a UAC prompt when you open it, because the app needs Administrator rights.
+1. Saves a copy of itself to `%LOCALAPPDATA%\RigSwitch\RigSwitch.ps1`. If it was started with `irm | iex`, it saves the code it is running, or downloads it from GitHub if that is not available. If the copy can't be saved (for example, when offline), setup is tried again on the next launch.
+2. Creates a **RigSwitch** shortcut on your Desktop. The shortcut starts the local copy. Expect a UAC prompt when you open it, because the app needs Administrator rights.
 3. Shows a **Welcome** window with these options, then a **Continue** button:
 
    | Option | Default |
@@ -64,7 +80,7 @@ The first time the app starts, it:
 
 Users upgrading from v5 will see the first-run steps once.
 
-If you later launch a same-or-newer version from somewhere else (for example `Downloads`), the installed copy in `%LOCALAPPDATA%\SCMonitor` is refreshed automatically.
+If you later launch a same-or-newer version from somewhere else (for example `Downloads`), the installed copy in `%LOCALAPPDATA%\RigSwitch` is refreshed automatically.
 
 ## Usage
 
@@ -199,14 +215,14 @@ Pick the inputs to control, one or more hotkeys, and a hotkey mode:
 | **Check for Updates...** | Checks now and shows the result. The installed version is shown next to it. |
 | **Show a notification when the active profile changes** | A tray notification each time a profile turns on or off. On by default. |
 | **Logging** | **Disabled**: no log is written. **Info**: what the app does (profiles, devices, audio, mic hotkeys, updates). **Debug**: Info plus detailed diagnostics. |
-| **Open config and logs folder** | Opens `%LOCALAPPDATA%\SCMonitor` with `profiles_config.json` selected. |
+| **Open config and logs folder** | Opens `%LOCALAPPDATA%\RigSwitch` with `profiles_config.json` selected. |
 
 ### Performance and the helper cache
 
 The app is built to stay light while you play:
 - **Event-driven polling:** Windows reports when any program starts or stops, and the profile check only runs then, plus a safety check every 15 seconds. You can turn that safety check off in Settings (**Extra profile check every 15 s while process events are active**). Then the app works only when a program starts or stops. If Windows' process-trace events can't be used, it falls back to WMI's own 2-second process check, and only if that also fails does it go back to checking every 3 seconds. The status bar shows which mode is active, and the log records why events weren't available. Each check takes one snapshot of the running programs.
 - **Memory trim:** closing the manager window to the tray hands unused memory back to Windows.
-- **Compiled-helper cache:** the C# helpers embedded in the script (audio, audio mirroring, mic hotkeys, controller reading, USB tree, process events, DirectInput checks) are compiled once and reused from `%LOCALAPPDATA%\SCMonitor\cache`. Before, they were compiled on every launch, which took several seconds.
+- **Compiled-helper cache:** the C# helpers embedded in the script (audio, audio mirroring, mic hotkeys, controller reading, USB tree, process events, DirectInput checks) are compiled once and reused from `%LOCALAPPDATA%\RigSwitch\cache`. Before, they were compiled on every launch, which took several seconds.
   - Each cached DLL is named after a SHA-256 hash of its C# source, so editing or updating the script rebuilds it.
   - The DLL's own SHA-256 is stored beside it and checked before every load. A file that doesn't match is deleted and rebuilt from the script.
   - The C# source stays in the `.ps1`, so everything the app runs can still be inspected there.
@@ -229,9 +245,9 @@ Pick a controller from the list on the **Controller Test** tab (or select one on
 |---|---|
 | **Header** | Name, VID/PID (or XInput slot), how many reports per second the device sends, and how many axes, buttons and hats it has. |
 | **Stick plots** | X/Y, plus Rx/Ry (or Z/Rz) as a moving dot with a short trail, to check centring and circularity. |
-| **Axis bars** | Every axis, including sliders, dials, throttle, rudder, brake and clutch. Each shows the raw value and percent, the range reached so far (light blue), and **jitter**: how much it moved in the last 0.6 s. Leave the control untouched; jitter should be at or near 0. A larger number points to a worn or noisy pot or sensor. |
+| **Axis bars** | Every axis, including sliders, dials, throttle, rudder, brake and clutch. Each shows the raw value and percent, the range reached so far (shaded), and **jitter**: how much it moved in the last 0.6 s. Leave the control untouched; jitter should be at or near 0. A larger number points to a worn or noisy pot or sensor. |
 | **Hats** | Each hat switch as a compass, with its angle. |
-| **Button grid** | Every button the device reports, with no 32-button limit. Blue means held now, green means pressed at least once, and a counter shows how many you've tested. |
+| **Button grid** | Every button the device reports, with no 32-button limit. Solid green means held now, pale green means pressed at least once, and a counter shows how many you've tested. |
 | **Input events** | A timestamped list of button presses, releases, hat moves and connects/disconnects. Optionally it also lists keyboard and mouse keys, which helps when testing macro or JoyToKey mappings. **Copy events** puts the list on the clipboard. |
 
 - If the profile picked for **Display all joystick axes enabled for this profile** isn't active, its controllers are disabled and can't be read. An **Activate '*profile*'** button appears next to the picker. It switches the profile on manually, so its controllers are enabled and appear in the view as Windows brings them up. While it's on manually, the button changes to **Release '*profile*'**.
@@ -322,7 +338,7 @@ There are three ways to fix it:
 - **Rebuild all IDs:** clears saved IDs held by devices that aren't connected and duplicate entries (the whole DirectInput key is backed up first), then numbers every connected controller 1, 2, 3..., enabled controllers first. It also empties the list, then brings every controller back one by one, about 2 seconds each. Controllers that a profile keeps disabled are briefly switched on so they get an ID too. Your current profile state is then put back.
 - **Remove ghost devices:** lists USB and HID devices that Windows remembers but that aren't connected, and removes the ones you tick. Anything you plug in again is set up fresh.
 - **Unplug & clean up...:** a guided full reinstall of the selected controller. Unplug it, and the window shows it as unplugged and lists every greyed-out entry Windows remembers for it (HID-compliant game controller, USB Input Device, the named device, and so on). Optionally, it also lists old entries from the same maker under another PID. Click **Clean up** to remove them, optionally clearing its joystick IDs and DirectInput cache too (backed up first). Then plug it back into the same USB port. The window notices when it's set up again, re-applies the active profile, and warns if Windows gave it a new device ID that a profile needs re-ticking for. Connected devices are never removed.
-- **Restore backup / Backups:** every change first exports the affected registry keys to `.reg` files in `%LOCALAPPDATA%\SCMonitor\Backups`. Restoring an ID list backup replaces the current list.
+- **Restore backup / Backups:** every change first exports the affected registry keys to `.reg` files in `%LOCALAPPDATA%\RigSwitch\Backups`. Restoring an ID list backup replaces the current list.
 
 **Notes**
 
@@ -404,29 +420,32 @@ These are widely used tweaks, but results vary by system, and some (like Nagle) 
 
 ## Files
 
-Stored in `%LOCALAPPDATA%\SCMonitor\`:
+Stored in `%LOCALAPPDATA%\RigSwitch\`:
 
 - **`profiles_config.json`:** Profiles (controller IDs and order, trigger and secondary executables, audio devices, mic hotkey settings, performance options), the main default audio devices, global mic hotkey settings, tweak backups, profile usage stats, and app settings (first-run flag, update preferences, log level, notifications). Configs from v4 and v5 load unchanged; mic hotkeys start turned off and every profile starts on **Use global**.
 - **`session.running`:** Exists while the app runs. If it's still there at the next start, the app looks up the crash in the Windows Application event log and writes the details (faulting module and error code) to the log.
 - **`diprobe.ps1`:** Helper that runs the DirectInput and joystick ID checks in a separate process, so a driver fault can't take the app down.
 - **`service_log.txt`:** Activity log, reset when it exceeds 1 MB. Each line is tagged `[INFO ]` or `[DEBUG]`. Set the level in **Settings**.
 - **`Backups\`:** `.reg` exports made before any Joystick IDs change.
-- **`ControllerProfileMonitor.ps1`:** Installed copy, created on first run. The Desktop shortcut, the startup task, and updates use this copy.
-- **`sc.png` / `sc.ico`** *(optional)*: Custom tray icon. Place it here or next to the script. Otherwise the script downloads a default icon or falls back to an embedded one.
+- **`RigSwitch.ps1`:** Installed copy, created on first run. The Desktop shortcut, the startup task, and updates use this copy.
+- **`RigSwitch.ico`:** The icon used by the Desktop shortcut, written from the icon built into the script.
+- **Custom icon** *(optional)*: put a `RigSwitch.png` or `RigSwitch.ico` next to the script to replace the built-in tray and shortcut icon.
 
-A **Controller Profile Monitor** shortcut is also created on your Desktop.
+A **RigSwitch** shortcut is also created on your Desktop.
 
 ## Requirements
 
 - **OS:** Windows 10 or 11
 - **PowerShell:** 5.1 or newer (Windows PowerShell)
 - **Permissions:** Administrator rights (the script prompts via UAC)
-- **Internet access** *(optional)*: Only needed for update checks, the default icon, and `irm | iex` installs.
+- **Internet access** *(optional)*: Only needed for update checks and `irm | iex` installs. The icon is built into the script.
 
 ## Publishing a new version
 
 1. Raise `$script:AppVersion` near the top of the script (for example `6.0.0` → `6.1.0`).
-2. Commit it to the repository as `ControllerProfileMonitor.ps1`. Running copies compare against this file, so the file name must stay the same.
+2. Commit it to the repository as `RigSwitch.ps1`. RigSwitch checks this file first.
+3. For now, also commit the same file as `ControllerProfileMonitor.ps1`. Copies from before the rename (7.1 and earlier) only check that name; when they update to 8.0 they migrate themselves. Once everyone has updated, you can stop updating the old file.
+4. Optionally commit `RigSwitch.png` (shown at the top of this README) and `RigSwitch.ico`. The app doesn't need them, because the icon is built in.
 
 ## Notes
 
