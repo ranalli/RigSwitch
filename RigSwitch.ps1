@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.6.0'
+$script:AppVersion  = '8.7.0'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -3691,6 +3691,12 @@ function New-PerfSettings {
         TriggerPriority   = 'Default'
         CloseApps         = @()     # .exe paths/names closed while the profile is active
         RestartClosedApps = $true
+        PointerSpeed      = 0       # 1-20, 0 = don't change
+        ScrollLines       = 0       # 1-100, -1 = one screen, 0 = don't change
+        KeyDelay          = -1      # 0-3, -1 = don't change
+        KeyRate           = -1      # 0-31, -1 = don't change
+        BlockWinKey       = $false  # Windows keys do nothing while active
+        AccessKeysOff     = $false  # Sticky/Filter/Toggle Keys shortcuts off while active
     }
 }
 
@@ -3705,6 +3711,12 @@ function ConvertTo-PerfSettings($Raw) {
     if ($script:PriorityChoices -contains [string]$Raw.TriggerPriority) { $s.TriggerPriority = [string]$Raw.TriggerPriority }
     $s.CloseApps = @($Raw.CloseApps | Where-Object { $_ } | ForEach-Object { [string]$_ })
     if ($null -ne $Raw.RestartClosedApps) { $s.RestartClosedApps = [bool]$Raw.RestartClosedApps }
+    if ($null -ne $Raw.PointerSpeed) { $s.PointerSpeed = [Math]::Max(0, [Math]::Min(20, [int]$Raw.PointerSpeed)) }
+    if ($null -ne $Raw.ScrollLines) { $s.ScrollLines = [Math]::Max(-1, [Math]::Min(100, [int]$Raw.ScrollLines)) }
+    if ($null -ne $Raw.KeyDelay) { $s.KeyDelay = [Math]::Max(-1, [Math]::Min(3, [int]$Raw.KeyDelay)) }
+    if ($null -ne $Raw.KeyRate) { $s.KeyRate = [Math]::Max(-1, [Math]::Min(31, [int]$Raw.KeyRate)) }
+    $s.BlockWinKey = [bool]$Raw.BlockWinKey
+    $s.AccessKeysOff = [bool]$Raw.AccessKeysOff
     return $s
 }
 
@@ -5454,6 +5466,15 @@ function Restore-PerfState {
         if ($st.MousePrev -and @($st.MousePrev).Count -eq 3) {
             if (Set-MouseAccel ([int[]]@($st.MousePrev))) { Write-Log 'Mouse acceleration restored.' }
         }
+        if (Test-KbmApi) {
+            if ($st.PSObject.Properties['PointerPrev'] -and $null -ne $st.PointerPrev) { [void][RigSwitchUi.InputSettings]::SetPointerSpeed([int]$st.PointerPrev) }
+            if ($st.PSObject.Properties['ScrollPrev'] -and $null -ne $st.ScrollPrev) { [void][RigSwitchUi.InputSettings]::SetScrollLines([int]$st.ScrollPrev) }
+            if ($st.PSObject.Properties['KeyDelayPrev'] -and $null -ne $st.KeyDelayPrev) { [void][RigSwitchUi.InputSettings]::SetKeyDelay([int]$st.KeyDelayPrev) }
+            if ($st.PSObject.Properties['KeyRatePrev'] -and $null -ne $st.KeyRatePrev) { [void][RigSwitchUi.InputSettings]::SetKeyRate([int]$st.KeyRatePrev) }
+            if ($st.PSObject.Properties['AccessPrev'] -and $st.AccessPrev -and @($st.AccessPrev).Count -eq 3) { $a = @($st.AccessPrev); [RigSwitchUi.InputSettings]::SetAccessFlags([int]$a[0], [int]$a[1], [int]$a[2]) }
+            if (@('PointerPrev', 'ScrollPrev', 'KeyDelayPrev', 'KeyRatePrev', 'AccessPrev') | Where-Object { $st.PSObject.Properties[$_] -and $null -ne $st.$_ }) { Write-Log 'Keyboard and mouse settings restored.' }
+        }
+        if ($st.PSObject.Properties['WinKey'] -and $st.WinKey) { try { [RigSwitchUi.WinKeyBlocker]::Stop(); Write-Log 'Windows key unblocked.' } catch { } }
         if ($st.RestartClosed) {
             foreach ($path in @($st.Closed)) {
                 if (-not $path -or -not (Test-Path -LiteralPath $path)) { continue }
@@ -5475,7 +5496,8 @@ function Restore-PerfState {
 function Apply-PerfForProfile($ProfileObj) {
     if (-not $ProfileObj -or -not $ProfileObj.Perf) { return }
     $perf = $ProfileObj.Perf
-    $st = [pscustomobject]@{ PowerPrev = $null; UsbScheme = $null; UsbAc = $null; UsbDc = $null; MousePrev = $null; Closed = @(); RestartClosed = [bool]$perf.RestartClosedApps }
+    $st = [pscustomobject]@{ PowerPrev = $null; UsbScheme = $null; UsbAc = $null; UsbDc = $null; MousePrev = $null; Closed = @(); RestartClosed = [bool]$perf.RestartClosedApps
+        PointerPrev = $null; ScrollPrev = $null; KeyDelayPrev = $null; KeyRatePrev = $null; AccessPrev = $null; WinKey = $false }
     $changed = $false
 
     if ($perf.PowerPlan) {
@@ -5502,6 +5524,21 @@ function Apply-PerfForProfile($ProfileObj) {
             $st.MousePrev = $m
             if (Set-MouseAccel @(0, 0, 0)) { Write-Log "Mouse acceleration turned off for '$($ProfileObj.Name)'."; $changed = $true }
         }
+    }
+    # Keyboard and mouse (previous values kept so they can be put back)
+    $kb = Get-KbmSettings
+    $kbBefore = $changed; $changed = $false
+    if ($kb) {
+        if ($perf.PointerSpeed -gt 0 -and $kb.PointerSpeed -ne $perf.PointerSpeed) { $st.PointerPrev = $kb.PointerSpeed; [void][RigSwitchUi.InputSettings]::SetPointerSpeed([int]$perf.PointerSpeed); $changed = $true }
+        if ($perf.ScrollLines -ne 0 -and $kb.ScrollLines -ne $perf.ScrollLines) { $st.ScrollPrev = $kb.ScrollLines; [void][RigSwitchUi.InputSettings]::SetScrollLines([int]$perf.ScrollLines); $changed = $true }
+        if ($perf.KeyDelay -ge 0 -and $kb.KeyDelay -ne $perf.KeyDelay) { $st.KeyDelayPrev = $kb.KeyDelay; [void][RigSwitchUi.InputSettings]::SetKeyDelay([int]$perf.KeyDelay); $changed = $true }
+        if ($perf.KeyRate -ge 0 -and $kb.KeyRate -ne $perf.KeyRate) { $st.KeyRatePrev = $kb.KeyRate; [void][RigSwitchUi.InputSettings]::SetKeyRate([int]$perf.KeyRate); $changed = $true }
+        if ($perf.AccessKeysOff -and $kb.AccessOn) { $st.AccessPrev = @($kb.AccessFlags); [RigSwitchUi.InputSettings]::SetAccessShortcuts($false); $changed = $true }
+        if ($changed) { Write-Log "Keyboard/mouse settings applied for '$($ProfileObj.Name)'." }
+    }
+    $changed = $changed -or $kbBefore
+    if ($perf.BlockWinKey -and $script:DarkUiOk) {
+        try { [RigSwitchUi.WinKeyBlocker]::Start(); $st.WinKey = $true; $changed = $true; Write-Log "Windows key blocked while '$($ProfileObj.Name)' is active." } catch { Write-Log "Couldn't block the Windows key: $($_.Exception.Message)" }
     }
     if ($perf.FlushDns) {
         try { Clear-DnsClientCache -ErrorAction Stop; Write-Log 'DNS cache flushed.' }
@@ -5644,6 +5681,9 @@ $script:TweakDefs = @(
     @{ Id = 'WirelessPowerSaveOff'; Name = 'Keep Bluetooth and Xbox wireless adapters powered'; Category = 'Controllers'; Restart = ''
        Description = 'Untick "Allow the computer to turn off this device to save power" for every Bluetooth radio and Xbox Wireless Adapter. A common fix for wireless controllers that disconnect, lag or need re-pairing after idle or sleep.'
        Kind = 'WirelessPower' },
+    @{ Id = 'VrPowerSaveOff'; Name = 'Keep VR headset USB devices powered'; Category = 'VR'; Restart = ''
+       Description = 'Untick "Allow the computer to turn off this device to save power" for the headset''s USB devices (Valve Index / Vive / Lighthouse hardware, VID 28DE). Helps with "headset not detected" errors and USB drop-outs after idle.'
+       Kind = 'VrPower' },
     @{ Id = 'UltimatePlan'; Name = 'Add the Ultimate Performance power plan'; Category = 'Power'; Restart = ''
        Description = "Adds Windows' hidden Ultimate Performance plan, which you can then pick for a profile on its Performance page. Uses more power."
        Kind = 'UltimatePlan' }
@@ -5683,11 +5723,13 @@ function Test-RegItemApplied($Item) {
 
 # ---------- Wireless controller adapters: device power saving ----------
 # Bluetooth radios and Xbox Wireless Adapters, with their "allow the computer to turn off this device" WMI entries
-function Get-WirelessAdapterPower {
-    $devs = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+function Get-WirelessAdapterPower([switch]$Vr) {
+    $devs = if ($Vr) {
+        @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match 'VID_28DE' -and $_.InstanceId -notmatch 'PID_(11FF|1102|1142|1205)' })
+    } else { @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
         ($_.Class -eq 'Bluetooth' -and $_.InstanceId -match '^(USB|PCI)\\') -or
         ($_.FriendlyName -match '(?i)xbox wireless (adapter|receiver)|xbox 360 wireless receiver')
-    })
+    }) }
     if ($devs.Count -eq 0) { return @() }
     $pw = @(Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction SilentlyContinue)
     $out = @()
@@ -5730,8 +5772,8 @@ function Get-TweakStatus($Def) {
                 if (Get-PowerPlans | Where-Object { $_.Name -match 'Ultimate' }) { return 'Applied' }
                 return 'Not applied'
             }
-            'WirelessPower' {
-                $e = @(Get-WirelessAdapterPower)
+            { $_ -in @('WirelessPower', 'VrPower') } {
+                $e = @(Get-WirelessAdapterPower -Vr:($Def.Kind -eq 'VrPower'))
                 if ($e.Count -eq 0) { return 'Not available' }
                 $off = @($e | Where-Object { -not $_.Enabled }).Count
                 if ($off -eq $e.Count) { return 'Applied' }
@@ -5769,9 +5811,9 @@ function Invoke-TweakApply($Def) {
             if ($m) { $backup += [pscustomobject]@{ Mouse = @($m) } }
             if (-not (Set-MouseAccel @(0, 0, 0))) { throw 'Windows did not accept the mouse setting.' }
         }
-        'WirelessPower' {
-            $e = @(Get-WirelessAdapterPower)
-            if ($e.Count -eq 0) { throw 'No Bluetooth radio or Xbox Wireless Adapter with power management was found.' }
+        { $_ -in @('WirelessPower', 'VrPower') } {
+            $e = @(Get-WirelessAdapterPower -Vr:($Def.Kind -eq 'VrPower'))
+            if ($e.Count -eq 0) { throw $(if ($Def.Kind -eq 'VrPower') { 'No VR headset USB device with power management was found (is the headset plugged in?).' } else { 'No Bluetooth radio or Xbox Wireless Adapter with power management was found.' }) }
             foreach ($x in $e) {
                 $backup += [pscustomobject]@{ InstanceId = $x.InstanceId; Enabled = $x.Enabled }
                 Set-WirelessAdapterPower $x $false
@@ -5815,8 +5857,8 @@ function Invoke-TweakRevert($Def) {
             $vals = if ($backup.Count -gt 0 -and $backup[0].Mouse) { [int[]]@($backup[0].Mouse) } else { @(6, 10, 1) }
             [void](Set-MouseAccel $vals)
         }
-        'WirelessPower' {
-            $e = @(Get-WirelessAdapterPower)
+        { $_ -in @('WirelessPower', 'VrPower') } {
+            $e = @(Get-WirelessAdapterPower -Vr:($Def.Kind -eq 'VrPower'))
             foreach ($x in $e) {
                 $b = @($backup | Where-Object { $_.InstanceId -eq $x.InstanceId } | Select-Object -First 1)
                 $allow = if ($b.Count) { [bool]$b[0].Enabled } else { $true }   # Windows default: allowed
@@ -6311,6 +6353,273 @@ function Get-JoyIdClashes($DiSees) {
 function Get-FreeJoyId([int[]]$Used) {
     for ($i = 0; $i -lt 16; $i++) { if ($Used -notcontains $i) { return $i } }
     return $null
+}
+
+# ---------- Keyboard and mouse ----------
+$script:KbmOk = $false
+function Test-KbmApi { if (-not $script:DarkUiOk) { return $false }; try { [void][RigSwitchUi.InputSettings]::PointerSpeed; return $true } catch { return $false } }
+
+# Current Windows keyboard/mouse settings
+function Get-KbmSettings {
+    if (-not (Test-KbmApi)) { return $null }
+    $m = Get-MouseAccel
+    return [pscustomobject]@{
+        PointerSpeed = [RigSwitchUi.InputSettings]::PointerSpeed
+        ScrollLines  = [RigSwitchUi.InputSettings]::ScrollLines
+        KeyDelay     = [RigSwitchUi.InputSettings]::KeyDelay
+        KeyRate      = [RigSwitchUi.InputSettings]::KeyRate
+        AccessFlags  = @([RigSwitchUi.InputSettings]::GetAccessFlags())
+        AccessOn     = [RigSwitchUi.InputSettings]::AccessShortcutsOn()
+        Accel        = [bool]($m -and $m[2] -ne 0)
+    }
+}
+
+# Vendor software for keyboards and mice (Wooting, Logitech and a few common others)
+function Get-PeripheralApps {
+    $apps = @()
+    $find = {
+        param([string[]]$Paths)
+        foreach ($p in $Paths) { foreach ($f in @(Get-ChildItem -Path $p -ErrorAction SilentlyContinue)) { return $f.FullName } }
+        return $null
+    }
+    $defs = @(
+        @{ Name = 'Wootility'; For = 'Wooting'; Paths = @("$env:LOCALAPPDATA\Programs\wootility*\Wootility*.exe", "$env:LOCALAPPDATA\Programs\wootility*\wootility*.exe", "$env:ProgramFiles\Wootility*\Wootility*.exe"); Procs = 'wootility' },
+        @{ Name = 'Logitech G HUB'; For = 'Logitech'; Paths = @("$env:ProgramFiles\LGHUB\lghub.exe"); Procs = '^lghub' },
+        @{ Name = 'Razer Synapse'; For = 'Razer'; Paths = @("${env:ProgramFiles(x86)}\Razer\Synapse3\WPFUI\Framework\Razer Synapse 3 Host\Razer Synapse 3.exe", "$env:ProgramFiles\Razer\RazerAppEngine\RazerAppEngine.exe"); Procs = 'razer' },
+        @{ Name = 'SteelSeries GG'; For = 'SteelSeries'; Paths = @("$env:ProgramFiles\SteelSeries\GG\SteelSeriesGG.exe"); Procs = '^steelseries' },
+        @{ Name = 'Corsair iCUE'; For = 'Corsair'; Paths = @("$env:ProgramFiles\Corsair\Corsair iCUE5 Software\iCUE.exe", "$env:ProgramFiles\Corsair\CORSAIR iCUE 4 Software\iCUE.exe"); Procs = '^icue' }
+    )
+    $procs = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName })
+    foreach ($d in $defs) {
+        $path = & $find $d.Paths
+        $run = [bool](@($procs | Where-Object { $_ -match $d.Procs }).Count)
+        $apps += [pscustomobject]@{ Name = $d.Name; For = $d.For; Path = $path; Installed = [bool]$path; Running = $run }
+    }
+    return $apps
+}
+
+function Get-KbmVendor([string]$VidPid) {
+    switch -Wildcard ($VidPid) {
+        'VID_31E3&*' { 'Wooting' } 'VID_046D&*' { 'Logitech' } 'VID_1532&*' { 'Razer' } 'VID_1038&*' { 'SteelSeries' }
+        'VID_1B1C&*' { 'Corsair' } 'VID_3434&*' { 'Keychron' } 'VID_0951&*' { 'HyperX' } 'VID_1E7D&*' { 'ROCCAT' }
+        'VID_3367&*' { 'Endgame Gear' } 'VID_373B&*' { 'Pulsar' } 'VID_3554&*' { 'Generic' } default { '' }
+    }
+}
+
+# Present keyboards and mice, one row per physical device (HID children grouped by VID/PID and type)
+function Get-KbmDevices {
+    $rows = @{}
+    foreach ($d in @(Get-PnpDevice -PresentOnly -Class Keyboard, Mouse -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'HID\*' })) {
+        $vp = ConvertTo-VidPid $d.InstanceId
+        $type = if ($d.Class -eq 'Keyboard') { 'Keyboard' } else { 'Mouse' }
+        $key = "$vp|$type"
+        if (-not $vp) { $key = "$($d.InstanceId)|$type" }
+        if ($rows.ContainsKey($key)) { $rows[$key].Count++; continue }
+        $name = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc' -ErrorAction SilentlyContinue).Data
+        if (-not $name -or $name -match '(?i)^(usb input device|hid keyboard device|hid-compliant mouse)$') {
+            $parent = (Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName 'DEVPKEY_Device_Parent' -ErrorAction SilentlyContinue).Data
+            if ($parent) { $pn = (Get-PnpDeviceProperty -InstanceId $parent -KeyName 'DEVPKEY_Device_BusReportedDeviceDesc' -ErrorAction SilentlyContinue).Data; if ($pn) { $name = $pn } }
+        }
+        if (-not $name) { $name = $d.FriendlyName }
+        $vendor = Get-KbmVendor $vp
+        if ($vendor -and $name -notmatch [regex]::Escape($vendor)) { $name = "$vendor $name" }
+        $rows[$key] = [pscustomobject]@{ Name = [string]$name; Type = $type; Connection = (Get-DeviceConnection $d.InstanceId); VidPid = $vp; Vendor = $vendor; InstanceId = $d.InstanceId; Count = 1; Status = (Get-DeviceDisplayStatus $d) }
+    }
+    return @($rows.Values | Sort-Object Type, Name)
+}
+
+function Fill-KbmPage {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.KbmList) { return }
+    $s = Get-KbmSettings
+    $ui.KbmSuppress = $true
+    try {
+        if ($s) {
+            $ui.KbmSpeed.Value = [Math]::Max(1, [Math]::Min(20, $s.PointerSpeed))
+            $ui.KbmAccel.Checked = $s.Accel
+            if ($s.ScrollLines -lt 0) { $ui.KbmScrollPage.Checked = $true; $ui.KbmScroll.Value = 3 } else { $ui.KbmScrollPage.Checked = $false; $ui.KbmScroll.Value = [Math]::Max(1, [Math]::Min(100, $s.ScrollLines)) }
+            $ui.KbmScroll.Enabled = -not $ui.KbmScrollPage.Checked
+            $ui.KbmDelay.Value = [Math]::Max(0, [Math]::Min(3, $s.KeyDelay))
+            $ui.KbmRate.Value = [Math]::Max(0, [Math]::Min(31, $s.KeyRate))
+            $ui.KbmAccess.Checked = -not $s.AccessOn
+        } else {
+            $ui.KbmNote.Text = 'The keyboard and mouse settings helper could not be loaded.'
+        }
+        Update-KbmLabels
+    } finally { $ui.KbmSuppress = $false }
+    Set-Busy 'Reading keyboards and mice...'
+    try {
+        $devs = @(Get-KbmDevices)
+        $apps = @(Get-PeripheralApps)
+    } finally { Clear-Busy }
+    $ui.KbmApps = $apps
+    $lv = $ui.KbmList
+    $lv.BeginUpdate()
+    try {
+        $lv.Items.Clear()
+        foreach ($d in $devs) {
+            $app = @($apps | Where-Object { $_.For -eq $d.Vendor } | Select-Object -First 1)
+            $sw = if ($app.Count) { "$($app[0].Name): $(if ($app[0].Running) { 'running' } elseif ($app[0].Installed) { 'installed' } else { 'not found' })" } else { '' }
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$d.Name)
+            [void]$it.SubItems.Add($d.Type)
+            [void]$it.SubItems.Add([string]$d.Connection)
+            [void]$it.SubItems.Add((([string]$d.VidPid) -replace '&', ' '))
+            [void]$it.SubItems.Add($sw)
+            [void]$it.SubItems.Add([string]$d.InstanceId)
+            $it.Tag = $d
+            [void]$lv.Items.Add($it)
+        }
+    } finally { $lv.EndUpdate() }
+    foreach ($pair in @(@($ui.BtnKbmWoot, 'Wootility'), @($ui.BtnKbmGhub, 'Logitech G HUB'))) {
+        $a = @($apps | Where-Object { $_.Name -eq $pair[1] } | Select-Object -First 1)
+        $pair[0].Enabled = [bool]($a.Count -and $a[0].Installed)
+    }
+    $found = @($apps | Where-Object { $_.Installed } | ForEach-Object { "$($_.Name) ($(if ($_.Running) { 'running' } else { 'not running' }))" })
+    $ui.KbmAppsText.Text = if ($found.Count) { "Peripheral software found: $($found -join ', ')." } else { 'No peripheral software (Wootility, G HUB, Synapse, GG, iCUE) found. Wootility also runs in the browser at wootility.io.' }
+}
+
+function Update-KbmLabels {
+    $ui = $script:UI
+    $ui.KbmSpeedVal.Text = "$($ui.KbmSpeed.Value) / 20$(if ($ui.KbmSpeed.Value -eq 10) { ' (Windows default)' })"
+    $ui.KbmDelayVal.Text = @('Shortest', 'Short', 'Long', 'Longest')[$ui.KbmDelay.Value]
+    $ui.KbmRateVal.Text = "$($ui.KbmRate.Value) / 31$(if ($ui.KbmRate.Value -eq 31) { ' (fastest)' })"
+}
+
+function Save-KbmSettings {
+    $ui = $script:UI
+    if (-not (Test-KbmApi)) { return }
+    [void][RigSwitchUi.InputSettings]::SetPointerSpeed([int]$ui.KbmSpeed.Value)
+    [void][RigSwitchUi.InputSettings]::SetScrollLines($(if ($ui.KbmScrollPage.Checked) { -1 } else { [int]$ui.KbmScroll.Value }))
+    [void][RigSwitchUi.InputSettings]::SetKeyDelay([int]$ui.KbmDelay.Value)
+    [void][RigSwitchUi.InputSettings]::SetKeyRate([int]$ui.KbmRate.Value)
+    [RigSwitchUi.InputSettings]::SetAccessShortcuts(-not $ui.KbmAccess.Checked)
+    $cur = Get-MouseAccel
+    if ($cur) {
+        $want = [bool]$ui.KbmAccel.Checked
+        if ($want -ne [bool]($cur[2] -ne 0)) { [void](Set-MouseAccel $(if ($want) { @(6, 10, 1) } else { @(0, 0, 0) })) }
+    }
+    Write-Log "Keyboard and mouse settings changed: pointer speed $($ui.KbmSpeed.Value), acceleration $($ui.KbmAccel.Checked), scroll $(if ($ui.KbmScrollPage.Checked) { 'one screen' } else { $ui.KbmScroll.Value }), key delay $($ui.KbmDelay.Value), key rate $($ui.KbmRate.Value), accessibility shortcuts off $($ui.KbmAccess.Checked)."
+    $ui.StatusText.Text = 'Keyboard and mouse settings applied.'
+}
+
+# ---------- VR (SteamVR / Valve Index) ----------
+function Get-SteamPath {
+    try { return ((Get-ItemProperty 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath -replace '/', '\') } catch { return $null }
+}
+
+function Get-SteamVrPath {
+    $steam = Get-SteamPath
+    if (-not $steam) { return $null }
+    $libs = @($steam)
+    $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+    if (Test-Path -LiteralPath $vdf) {
+        foreach ($m in [regex]::Matches([System.IO.File]::ReadAllText($vdf), '"path"\s+"([^"]+)"')) { $libs += ($m.Groups[1].Value -replace '\\\\', '\') }
+    }
+    foreach ($l in ($libs | Select-Object -Unique)) {
+        $p = Join-Path $l 'steamapps\common\SteamVR'
+        if (Test-Path -LiteralPath (Join-Path $p 'bin\win64\vrserver.exe')) { return $p }
+    }
+    return $null
+}
+
+# Valve VR hardware (VID 28DE) other than Steam controllers / Steam Deck / Steam Input's virtual pad
+function Get-VrHardware {
+    $skip = 'PID_(11FF|1102|1142|1205)'
+    return @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+        ($_.InstanceId -match 'VID_28DE' -and $_.InstanceId -notmatch $skip) -or $_.FriendlyName -match '(?i)valve index|index hmd|watchman|lighthouse'
+    })
+}
+
+function Get-VrInfo {
+    $hw = @(Get-VrHardware)
+    $names = @($hw | ForEach-Object { [string]$_.FriendlyName } | Where-Object { $_ })
+    $vrPath = Get-SteamVrPath
+    $audioOut = @(); $audioIn = @()
+    try {
+        $audioOut = @([AudioSwitcher]::GetEndpoints($false) | Where-Object { $_.Name -match '(?i)index|valve' })
+        $audioIn = @([AudioSwitcher]::GetEndpoints($true) | Where-Object { $_.Name -match '(?i)index|valve' })
+    } catch { }
+    return [pscustomobject]@{
+        SteamVrPath   = $vrPath
+        Running       = [bool](Get-Process -Name vrserver, vrmonitor -ErrorAction SilentlyContinue)
+        Hardware      = $hw
+        Headset       = [bool](@($names | Where-Object { $_ -match '(?i)index|hmd|hub|camera' }).Count -or @($hw | Where-Object { $_.InstanceId -match 'VID_28DE&PID_2(000|300|613)' }).Count)
+        Dongles       = @($names | Where-Object { $_ -match '(?i)watchman' }).Count
+        AudioOut      = $audioOut
+        AudioIn       = $audioIn
+    }
+}
+
+function Fill-VrPage {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.VrStatus) { return }
+    Set-Busy 'Checking SteamVR and VR hardware...'
+    try { $v = Get-VrInfo } finally { Clear-Busy }
+    $ui.VrInfo = $v
+    $lines = @()
+    $lines += "SteamVR:            $(if ($v.SteamVrPath) { "installed ($($v.SteamVrPath))" } else { 'not found in your Steam libraries' })"
+    $lines += "Running:            $(if ($v.Running) { 'yes' } else { 'no' })"
+    $lines += "Headset:            $(if ($v.Headset) { 'Valve VR hardware connected' } else { 'not detected (is the headset powered and plugged in?)' })"
+    $lines += "Controller dongles: $($v.Dongles) (Index Knuckles and trackers pair to these; the headset has two built in)"
+    $lines += "Headset audio:      $(if ($v.AudioOut.Count) { ($v.AudioOut | ForEach-Object { $_.Name }) -join ', ' } else { 'not found' })"
+    $lines += "Headset mic:        $(if ($v.AudioIn.Count) { ($v.AudioIn | ForEach-Object { $_.Name }) -join ', ' } else { 'not found' })"
+    if ($v.Hardware.Count) {
+        $lines += ''
+        $lines += 'Valve devices Windows sees:'
+        foreach ($h in ($v.Hardware | Sort-Object FriendlyName)) { $lines += "  $($h.FriendlyName)  [$($h.Status)]" }
+    }
+    $ui.VrStatus.Text = $lines -join "`r`n"
+    $ui.BtnVrStart.Enabled = [bool]$v.SteamVrPath
+    $ui.BtnVrRestart.Enabled = [bool]$v.SteamVrPath
+    foreach ($pair in @(@($ui.VrPowerState, 'VrPowerSaveOff'), @($ui.VrUsbState, 'UsbSuspendOff'))) {
+        $def = @($script:TweakDefs | Where-Object { $_.Id -eq $pair[1] } | Select-Object -First 1)
+        if ($def.Count) { $pair[0].Text = Get-TweakStatus $def[0] }
+    }
+}
+
+function Invoke-VrTweak([string]$Id) {
+    $def = @($script:TweakDefs | Where-Object { $_.Id -eq $Id } | Select-Object -First 1)
+    if (-not $def.Count) { return }
+    $st = Get-TweakStatus $def[0]
+    try {
+        if ($st -eq 'Applied') { Invoke-TweakRevert $def[0] } else { Invoke-TweakApply $def[0] }
+    } catch { [void][System.Windows.Forms.MessageBox]::Show("$($def[0].Name): $($_.Exception.Message)", $script:AppName) }
+    if ($script:UI.TweaksLoaded) { try { Refresh-TweakList } catch { } }
+    Fill-VrPage
+}
+
+function Restart-SteamVr {
+    $names = @('vrmonitor', 'vrserver', 'vrcompositor', 'vrdashboard', 'vrwebhelper', 'vrstartup', 'vrprismhost')
+    $running = @(Get-Process -Name $names -ErrorAction SilentlyContinue)
+    if ($running.Count) {
+        if (-not (Confirm-Action 'Restart SteamVR' 'Close SteamVR (and anything running in it) and start it again?')) { return }
+        $running | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 3
+    }
+    Start-Process 'steam://rungameid/250820'
+    Write-Log 'SteamVR (re)started.'
+}
+
+# One-click VR profile: SteamVR as the trigger, the headset's audio, and USB suspend off
+function New-VrProfile {
+    $v = $script:UI.VrInfo
+    if (-not $v) { $v = Get-VrInfo }
+    $name = 'VR'; $n = 2
+    while ($script:Profiles | Where-Object { $_.Name -eq $name }) { $name = "VR $n"; $n++ }
+    $p = New-ProfileObject $name
+    if ($v.SteamVrPath) { $p.TriggerExes = @((Join-Path $v.SteamVrPath 'bin\win64\vrmonitor.exe')) }
+    else { $p.TriggerExes = @('vrmonitor.exe') }
+    if ($v.AudioOut.Count) { $p.AudioOutputId = [string]$v.AudioOut[0].Id; $p.AudioOutputName = [string]$v.AudioOut[0].Name }
+    if ($v.AudioIn.Count) { $p.AudioInputId = [string]$v.AudioIn[0].Id; $p.AudioInputName = [string]$v.AudioIn[0].Name }
+    $p.Perf.UsbSuspendOff = $true
+    [void]$script:Profiles.Add($p)
+    Save-Config
+    Write-Log "Created profile '$name' (trigger SteamVR, headset audio $(if ($v.AudioOut.Count) { 'set' } else { 'not found' }))."
+    Refresh-ProfileList
+    $i = $script:Profiles.IndexOf($p)
+    if ($i -ge 0) { $script:UI.ProfileList.SelectedIndex = $i }
+    $script:UI.Tabs.SelectedTab = $script:UI.Tabs.TabPages['Profiles']
+    [void][System.Windows.Forms.MessageBox]::Show("Profile '$name' created. It turns on while SteamVR runs, switches to the headset's speakers and mic$(if (-not $v.AudioOut.Count) { ' (once you pick them on its Audio & Mic page)' }), and keeps USB ports awake.`n`nTick any controllers or apps it should use, then save.", $script:AppName)
 }
 
 # ---------- XInput and Steam Input awareness ----------
@@ -8225,6 +8534,123 @@ namespace RigSwitchUi
         }
     }
 
+    // Windows keyboard and mouse settings (SystemParametersInfo)
+    public static class InputSettings
+    {
+        [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint action, uint uiParam, ref int pv, uint winIni);
+        [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint action, uint uiParam, IntPtr pv, uint winIni);
+        [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint action, uint uiParam, ref AccessPair pv, uint winIni);
+        [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint action, uint uiParam, ref FilterKeys pv, uint winIni);
+        [StructLayout(LayoutKind.Sequential)] struct AccessPair { public uint Size; public uint Flags; }
+        [StructLayout(LayoutKind.Sequential)] struct FilterKeys { public uint Size; public uint Flags; public uint Wait; public uint Delay; public uint Repeat; public uint Bounce; }
+        const uint Save = 3;   // SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
+
+        static int Get(uint action) { int v = 0; SystemParametersInfo(action, 0, ref v, 0); return v; }
+        public static int PointerSpeed { get { return Get(0x0070); } }               // 1-20, Windows default 10
+        public static int ScrollLines { get { return Get(0x0068); } }                // -1 = one screen
+        public static int KeyDelay { get { return Get(0x0016); } }                   // 0 (short) - 3 (long)
+        public static int KeyRate { get { return Get(0x000A); } }                    // 0 (slow) - 31 (fast)
+        public static bool SetPointerSpeed(int v) { return SystemParametersInfo(0x0071, 0, new IntPtr(Math.Max(1, Math.Min(20, v))), Save); }
+        public static bool SetScrollLines(int v) { return SystemParametersInfo(0x0069, unchecked((uint)v), IntPtr.Zero, Save); }
+        public static bool SetKeyDelay(int v) { return SystemParametersInfo(0x0017, (uint)Math.Max(0, Math.Min(3, v)), IntPtr.Zero, Save); }
+        public static bool SetKeyRate(int v) { return SystemParametersInfo(0x000B, (uint)Math.Max(0, Math.Min(31, v)), IntPtr.Zero, Save); }
+
+        // Sticky, Filter and Toggle Keys: the "hotkey active" flag (0x4) is what makes Shift x5 etc. pop up a dialog
+        public static int[] GetAccessFlags()
+        {
+            AccessPair sk = new AccessPair(); sk.Size = 8;
+            AccessPair tk = new AccessPair(); tk.Size = 8;
+            FilterKeys fk = new FilterKeys(); fk.Size = 24;
+            SystemParametersInfo(0x003A, 8, ref sk, 0);
+            SystemParametersInfo(0x0034, 8, ref tk, 0);
+            SystemParametersInfo(0x0032, 24, ref fk, 0);
+            return new int[] { (int)sk.Flags, (int)fk.Flags, (int)tk.Flags };
+        }
+        public static void SetAccessFlags(int sticky, int filter, int toggle)
+        {
+            AccessPair sk = new AccessPair(); sk.Size = 8;
+            AccessPair tk = new AccessPair(); tk.Size = 8;
+            FilterKeys fk = new FilterKeys(); fk.Size = 24;
+            SystemParametersInfo(0x003A, 8, ref sk, 0);
+            SystemParametersInfo(0x0034, 8, ref tk, 0);
+            SystemParametersInfo(0x0032, 24, ref fk, 0);
+            sk.Flags = (uint)sticky; tk.Flags = (uint)toggle; fk.Flags = (uint)filter;
+            SystemParametersInfo(0x003B, 8, ref sk, Save);
+            SystemParametersInfo(0x0035, 8, ref tk, Save);
+            SystemParametersInfo(0x0033, 24, ref fk, Save);
+        }
+        public static bool AccessShortcutsOn()
+        {
+            int[] f = GetAccessFlags();
+            return ((f[0] | f[1] | f[2]) & 0x4) != 0;
+        }
+        public static void SetAccessShortcuts(bool on)
+        {
+            int[] f = GetAccessFlags();
+            // also drop the "confirm" flag (0x8) when turning shortcuts off
+            int s = on ? (f[0] | 0x4) : (f[0] & ~0xC), fl = on ? (f[1] | 0x4) : (f[1] & ~0xC), t = on ? (f[2] | 0x4) : (f[2] & ~0xC);
+            SetAccessFlags(s, fl, t);
+        }
+    }
+
+    // Blocks the Windows keys while a profile asks for it (its own hook thread; independent of mic hotkeys)
+    public static class WinKeyBlocker
+    {
+        delegate IntPtr LowLevelProc(int code, IntPtr w, IntPtr l);
+        [StructLayout(LayoutKind.Sequential)] struct Msg { public IntPtr Hwnd; public uint Message; public IntPtr W; public IntPtr L; public uint Time; public int X; public int Y; }
+        [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, LowLevelProc proc, IntPtr mod, uint thread);
+        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern int GetMessage(out Msg m, IntPtr h, uint min, uint max);
+        [DllImport("user32.dll")] static extern bool PeekMessage(out Msg m, IntPtr h, uint min, uint max, uint remove);
+        [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint msg, IntPtr w, IntPtr l);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+        static readonly LowLevelProc proc = Proc;
+        static IntPtr hook = IntPtr.Zero;
+        static uint threadId;
+        static System.Threading.Thread thread;
+        public static int Blocked;
+        public static bool Running { get { return thread != null && thread.IsAlive; } }
+
+        public static void Start()
+        {
+            if (Running) return;
+            System.Threading.ManualResetEvent ready = new System.Threading.ManualResetEvent(false);
+            thread = new System.Threading.Thread(delegate()
+            {
+                Msg m;
+                PeekMessage(out m, IntPtr.Zero, 0, 0, 0);
+                threadId = GetCurrentThreadId();
+                hook = SetWindowsHookEx(13, proc, GetModuleHandle("user32.dll"), 0);
+                ready.Set();
+                while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+                if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+            ready.WaitOne(2000);
+        }
+
+        public static void Stop()
+        {
+            if (!Running) return;
+            PostThreadMessage(threadId, 0x0012, IntPtr.Zero, IntPtr.Zero);   // WM_QUIT
+            thread.Join(1000);
+            thread = null;
+        }
+
+        static IntPtr Proc(int code, IntPtr w, IntPtr l)
+        {
+            if (code >= 0)
+            {
+                int vk = Marshal.ReadInt32(l);
+                if (vk == 0x5B || vk == 0x5C) { Blocked++; return new IntPtr(1); }
+            }
+            return CallNextHookEx(hook, code, w, l);
+        }
+    }
+
     // XInput slots in use (Xbox-style controllers that games can read)
     public static class XInputProbe
     {
@@ -8514,6 +8940,8 @@ function Set-ModernStyle($Root) {
                 $c.Add_DrawItem($script:LvDefaultDraw)
                 $c.Add_DrawSubItem($script:LvDefaultDraw)
             }
+        } elseif ($c -is [System.Windows.Forms.TrackBar]) {
+            $c.BackColor = $(if ($dark) { $T.Page } else { $white })
         } elseif ($c -is [System.Windows.Forms.ComboBox] -or $c -is [System.Windows.Forms.UpDownBase]) {
             if ($dark) {
                 $c.BackColor = $T.Surface; $c.ForeColor = $T.Text
@@ -8606,7 +9034,7 @@ function New-NavSidebar($Ui, $Tabs, [int]$Height) {
 
     $entries = @(
         @{ H = 'OVERVIEW' }, @{ N = 'Dashboard'; G = 0xE80F },
-        @{ H = 'SET UP' }, @{ N = 'Profiles'; G = 0xE716 }, @{ N = 'Devices'; G = 0xE772 }, @{ N = 'Audio'; G = 0xE767 }, @{ N = 'Mic'; G = 0xE720 },
+        @{ H = 'SET UP' }, @{ N = 'Profiles'; G = 0xE716 }, @{ N = 'Devices'; G = 0xE772 }, @{ N = 'Audio'; G = 0xE767 }, @{ N = 'Mic'; G = 0xE720 }, @{ N = 'Input'; G = 0xE765 }, @{ N = 'VR'; G = 0xE7F6 },
         @{ H = 'TROUBLESHOOT' }, @{ N = 'Test'; G = 0xE7FC }, @{ N = 'Ids'; G = 0xE8EC }, @{ N = 'Usb'; G = 0xE88E },
         @{ H = 'SYSTEM' }, @{ N = 'Tweaks'; G = 0xE945 }, @{ N = 'Log'; G = 0xE8A5 }
     )
@@ -8901,6 +9329,12 @@ function Load-ProfileEditor {
     $ui.PerfMouse.Checked = [bool]$p.Perf.MouseAccelOff
     $ui.PerfDns.Checked   = [bool]$p.Perf.FlushDns
     $ui.PerfPrio.SelectedIndex = [Math]::Max(0, [array]::IndexOf($script:PriorityChoices, [string]$p.Perf.TriggerPriority))
+    $ui.PerfPointer.SelectedIndex = [Math]::Max(0, [Math]::Min(20, [int]$p.Perf.PointerSpeed))
+    $ui.PerfScroll.SelectedIndex = if ([int]$p.Perf.ScrollLines -lt 0) { 21 } else { [Math]::Min(20, [int]$p.Perf.ScrollLines) }
+    $ui.PerfKeyDelay.SelectedIndex = [int]$p.Perf.KeyDelay + 1
+    $ui.PerfKeyRate.SelectedIndex = [int]$p.Perf.KeyRate + 1
+    $ui.PerfWinKey.Checked = [bool]$p.Perf.BlockWinKey
+    $ui.PerfAccess.Checked = [bool]$p.Perf.AccessKeysOff
 }
 
 function Fill-PathList($ListBox, $Paths) {
@@ -10935,6 +11369,17 @@ $script:UiTipText = [ordered]@{
     MirMainDelay    = 'Extra delay for the selected mirror device, to line it up with another device (for example when one has its own processing delay).'
     MirBuffer       = 'How much audio is queued for each mirror device. Lower = less delay but more risk of crackles on a busy PC. 15 ms suits most systems.'
     BtnTheme        = 'Switches between light and dark mode. (Settings also has Match Windows.)'
+    KbmSpeed        = 'Windows pointer speed (1-20; 10 is the default and maps mouse movement 1:1 when acceleration is off).'
+    KbmAccel        = 'Windows mouse acceleration. Most players turn it off for consistent aim.'
+    KbmScroll       = 'Lines scrolled per wheel notch.'
+    KbmDelay        = 'How long a key must be held before it starts repeating.'
+    KbmRate         = 'How fast a held key repeats.'
+    KbmAccess       = 'Stops Windows asking to turn on Sticky Keys (Shift x5), Filter Keys (hold right Shift) or Toggle Keys (hold Num Lock).'
+    BtnKbmApply     = 'Applies these settings to Windows now.'
+    BtnVrProfile    = 'Creates a profile that turns on while SteamVR runs, switches to the headset''s speakers and mic and keeps USB ports awake.'
+    BtnVrRestart    = 'Closes SteamVR (vrmonitor, vrserver, compositor...) and starts it again: the usual fix when tracking or the headset gets stuck.'
+    PerfWinKey      = 'Swallows the left and right Windows keys while the profile is active.'
+    PerfPointer     = 'Pointer speed while this profile is active; put back when it ends.'
     BtnMirSave      = 'Saves the main mirror list, buffer and pause setting, and starts or updates mirroring.'
     MirPauseChk     = 'While mirroring is running its audio streams stop Windows from sleeping. With this on, after the set time with no sound every stream is closed so the PC can sleep normally; the first sound brings mirroring back within about a tenth of a second. The display timeout is never affected either way.'
     MirPauseSec     = 'How many seconds of silence before mirroring pauses. Applies to every profile.'
@@ -10970,10 +11415,12 @@ $script:UiTabTips = @{
     Mic         = 'Push-to-talk, push-to-mute and toggle hotkeys for your microphones.'
     Tweaks      = 'Optional Windows gaming and network tweaks, each reversible.'
     Log         = 'What the app has been doing, for troubleshooting.'
+    Input       = 'Windows keyboard and mouse settings, connected keyboards and mice, and their vendor software (Wootility, G HUB...).'
+    VR          = 'SteamVR and headset status, start or restart SteamVR, a one-click VR profile and VR stability tweaks.'
     Controllers = 'Which controllers this profile enables, and in what order.'
     Apps        = 'Programs that trigger this profile, apps it starts, and apps it closes.'
     AudioMic    = 'Audio devices and mic hotkeys used while this profile is active.'
-    Perf        = 'Power plan, USB suspend, mouse acceleration and priority while this profile is active.'
+    Perf        = 'Power plan, USB suspend, priority and keyboard/mouse settings (pointer speed, Windows key...) while this profile is active.'
 }
 
 function Set-UiTips {
@@ -11089,7 +11536,9 @@ function Initialize-ManagerWindow {
     $pgMic  = New-Object System.Windows.Forms.TabPage('Mic Hotkeys');     $pgMic.Name = 'Mic'
     $pgTw   = New-Object System.Windows.Forms.TabPage('Tweaks');          $pgTw.Name = 'Tweaks'
     $pgLog  = New-Object System.Windows.Forms.TabPage('Log');             $pgLog.Name = 'Log'
-    foreach ($pg in @($pgDash, $pgProf, $pgDev, $pgTest, $pgIds, $pgUsb, $pgAud, $pgMic, $pgTw, $pgLog)) { $pg.UseVisualStyleBackColor = $true; [void]$tabs.TabPages.Add($pg) }
+    $pgKbm  = New-Object System.Windows.Forms.TabPage('Keyboard & Mouse'); $pgKbm.Name = 'Input'
+    $pgVr   = New-Object System.Windows.Forms.TabPage('VR');              $pgVr.Name = 'VR'
+    foreach ($pg in @($pgDash, $pgProf, $pgDev, $pgTest, $pgIds, $pgUsb, $pgAud, $pgMic, $pgKbm, $pgVr, $pgTw, $pgLog)) { $pg.UseVisualStyleBackColor = $true; [void]$tabs.TabPages.Add($pg) }
 
     $tabHost = New-Object System.Windows.Forms.Panel
     $tabHost.BackColor = $script:Theme.Page
@@ -11113,6 +11562,7 @@ function Initialize-ManagerWindow {
     $cIds = New-UiCanvas $W $H
     $cUsb = New-UiCanvas $W $H
     $cDash = New-UiCanvas $W $H
+    $cKbm = New-UiCanvas $W $H; $cVr = New-UiCanvas $W $H
 
     # ================= Dashboard tab =================
     $cw = [int](($W - 24 - 36) / 4)
@@ -11174,7 +11624,7 @@ function Initialize-ManagerWindow {
     $pc  = New-Object System.Windows.Forms.TabPage('Controllers');      $pc.Name = 'Controllers'
     $pa  = New-Object System.Windows.Forms.TabPage('Triggers & Apps');  $pa.Name = 'Apps'
     $pau = New-Object System.Windows.Forms.TabPage('Audio & Mic');      $pau.Name = 'AudioMic'
-    $pp  = New-Object System.Windows.Forms.TabPage('Performance');      $pp.Name = 'Perf'
+    $pp  = New-Object System.Windows.Forms.TabPage('Performance & input'); $pp.Name = 'Perf'
     foreach ($pg in @($pc, $pa, $pau, $pp)) { $pg.UseVisualStyleBackColor = $true; [void]$pt.TabPages.Add($pg) }
     # Page row replaced by a segmented bar; the tab control sits in a host that trims its border
     $ptHost = New-Object System.Windows.Forms.Panel
@@ -11281,10 +11731,35 @@ function Initialize-ManagerWindow {
     $ui.PerfPrio = New-Object System.Windows.Forms.ComboBox
     $ui.PerfPrio.DropDownStyle = 'DropDownList'; $ui.PerfPrio.Location = UiPt 230 177; $ui.PerfPrio.Size = UiSz 200 24
     [void]$ui.PerfPrio.Items.AddRange(@("Default (don't change)", 'Normal', 'Above normal', 'High'))
-    $lp4 = New-UiLabel "Everything on this page is put back when the profile ends, or at the next start if the app was closed unexpectedly. Apps to close are on the Triggers & Apps page. High priority can make voice chat or streaming software less responsive." 16 220 ($PW - 40) 54 'Top,Left,Right'
+    $gbI = New-Object System.Windows.Forms.GroupBox
+    $gbI.Text = 'Keyboard and mouse'; $gbI.Location = UiPt 10 212; $gbI.Size = UiSz ($PW - 20) 186; $gbI.Anchor = 'Top,Left,Right'
+    $li1 = New-UiLabel 'Pointer speed:' 12 28 110
+    $ui.PerfPointer = New-Object System.Windows.Forms.ComboBox
+    $ui.PerfPointer.DropDownStyle = 'DropDownList'; $ui.PerfPointer.Location = UiPt 126 25; $ui.PerfPointer.Size = UiSz 140 24
+    [void]$ui.PerfPointer.Items.Add("Don't change"); foreach ($i in 1..20) { [void]$ui.PerfPointer.Items.Add("$i$(if ($i -eq 10) { ' (default)' })") }
+    $li2 = New-UiLabel 'Scroll lines:' 300 28 100
+    $ui.PerfScroll = New-Object System.Windows.Forms.ComboBox
+    $ui.PerfScroll.DropDownStyle = 'DropDownList'; $ui.PerfScroll.Location = UiPt 404 25; $ui.PerfScroll.Size = UiSz 140 24
+    [void]$ui.PerfScroll.Items.Add("Don't change"); foreach ($i in 1..20) { [void]$ui.PerfScroll.Items.Add("$i$(if ($i -eq 3) { ' (default)' })") }; [void]$ui.PerfScroll.Items.Add('One screen')
+    $li3 = New-UiLabel 'Key repeat delay:' 12 62 110
+    $ui.PerfKeyDelay = New-Object System.Windows.Forms.ComboBox
+    $ui.PerfKeyDelay.DropDownStyle = 'DropDownList'; $ui.PerfKeyDelay.Location = UiPt 126 59; $ui.PerfKeyDelay.Size = UiSz 140 24
+    [void]$ui.PerfKeyDelay.Items.AddRange(@("Don't change", 'Shortest', 'Short', 'Long', 'Longest'))
+    $li4 = New-UiLabel 'Key repeat rate:' 300 62 100
+    $ui.PerfKeyRate = New-Object System.Windows.Forms.ComboBox
+    $ui.PerfKeyRate.DropDownStyle = 'DropDownList'; $ui.PerfKeyRate.Location = UiPt 404 59; $ui.PerfKeyRate.Size = UiSz 140 24
+    [void]$ui.PerfKeyRate.Items.Add("Don't change"); foreach ($i in 0..31) { [void]$ui.PerfKeyRate.Items.Add("$i$(if ($i -eq 31) { ' (fastest)' } elseif ($i -eq 0) { ' (slowest)' })") }
+    $ui.PerfWinKey = New-Object System.Windows.Forms.CheckBox
+    $ui.PerfWinKey.Text = 'Block the Windows keys (no accidental Start menu mid-game; Ctrl+Esc and Win+L still work)'; $ui.PerfWinKey.Location = UiPt 12 96; $ui.PerfWinKey.Size = UiSz ($PW - 50) 24
+    $ui.PerfAccess = New-Object System.Windows.Forms.CheckBox
+    $ui.PerfAccess.Text = 'Turn off the Sticky / Filter / Toggle Keys shortcuts (no pop-up from holding or tapping Shift)'; $ui.PerfAccess.Location = UiPt 12 122; $ui.PerfAccess.Size = UiSz ($PW - 50) 24
+    $li5 = New-UiLabel 'Mouse acceleration is above. Wooting / Logitech on-device profiles: see the Keyboard & Mouse page.' 12 152 ($PW - 50) 20
+    $li5.ForeColor = $script:Theme.Muted
+    $gbI.Controls.AddRange(@($li1, $ui.PerfPointer, $li2, $ui.PerfScroll, $li3, $ui.PerfKeyDelay, $li4, $ui.PerfKeyRate, $ui.PerfWinKey, $ui.PerfAccess, $li5))
+    $lp4 = New-UiLabel "Everything on this page is put back when the profile ends (or at the next start after a crash). Apps to close are on the Triggers & Apps page." 16 410 ($PW - 200) 40 'Top,Left,Right'
     $lp4.ForeColor = $script:Theme.Muted
-    $ui.BtnPerfSave = New-UiButton 'Save performance' ($PW - 150) 478 140 30 'Bottom,Right' $true
-    $cPp.Controls.AddRange(@($lp0, $lp1, $ui.PerfPlan, $lp2, $ui.PerfUsb, $ui.PerfMouse, $ui.PerfDns, $lp3, $ui.PerfPrio, $lp4, $ui.BtnPerfSave))
+    $ui.BtnPerfSave = New-UiButton 'Save' ($PW - 150) 478 140 30 'Bottom,Right' $true
+    $cPp.Controls.AddRange(@($lp0, $lp1, $ui.PerfPlan, $lp2, $ui.PerfUsb, $ui.PerfMouse, $ui.PerfDns, $lp3, $ui.PerfPrio, $gbI, $lp4, $ui.BtnPerfSave))
 
     # ================= Devices tab =================
     $ui.BtnDevRefresh = New-UiButton 'Rescan' 12 12 100 30 'Top,Left' $true
@@ -11306,6 +11781,85 @@ function Initialize-ManagerWindow {
     $ui.DevList.MultiSelect = $true
     $cDev.Controls.AddRange(@($ui.BtnDevRefresh, $ui.DevAllHid, $ui.BtnDevEnable, $ui.BtnDevDisable, $ui.BtnDevHide, $ui.BtnDevJoy, $ui.BtnDevMgr, $ui.BtnDevTest, $ui.DevCount, $ui.DevList, $ui.BtnDevAwake, $ui.DevAwakeNote))
     $ui.DevScan = New-UiScanIndicator $cDev 12 ($H - 28)
+
+    # ================= Keyboard & Mouse tab =================
+    $gbK = New-Object System.Windows.Forms.GroupBox
+    $gbK.Text = 'Windows keyboard and mouse settings (used everywhere, except while a profile sets its own)'
+    $gbK.Location = UiPt 12 8; $gbK.Size = UiSz ($W - 24) 252; $gbK.Anchor = 'Top,Left,Right'
+    $lk1 = New-UiLabel 'Pointer speed' 16 34 130
+    $ui.KbmSpeed = New-Object System.Windows.Forms.TrackBar
+    $ui.KbmSpeed.Minimum = 1; $ui.KbmSpeed.Maximum = 20; $ui.KbmSpeed.TickFrequency = 1; $ui.KbmSpeed.Location = UiPt 150 26; $ui.KbmSpeed.Size = UiSz 280 40
+    $ui.KbmSpeedVal = New-UiLabel '' 436 34 170
+    $ui.KbmAccel = New-Object System.Windows.Forms.CheckBox
+    $ui.KbmAccel.Text = 'Enhance pointer precision (mouse acceleration)'; $ui.KbmAccel.Location = UiPt 16 74; $ui.KbmAccel.Size = UiSz 420 24
+    $lk2 = New-UiLabel 'Scroll lines per notch' 620 34 150
+    $ui.KbmScroll = New-Object System.Windows.Forms.NumericUpDown
+    $ui.KbmScroll.Minimum = 1; $ui.KbmScroll.Maximum = 100; $ui.KbmScroll.Location = UiPt 776 31; $ui.KbmScroll.Size = UiSz 70 24
+    $ui.KbmScrollPage = New-Object System.Windows.Forms.CheckBox
+    $ui.KbmScrollPage.Text = 'One screen at a time'; $ui.KbmScrollPage.Location = UiPt 858 32; $ui.KbmScrollPage.Size = UiSz 200 24
+    $lk3 = New-UiLabel 'Key repeat delay' 16 118 130
+    $ui.KbmDelay = New-Object System.Windows.Forms.TrackBar
+    $ui.KbmDelay.Minimum = 0; $ui.KbmDelay.Maximum = 3; $ui.KbmDelay.Location = UiPt 150 110; $ui.KbmDelay.Size = UiSz 280 40
+    $ui.KbmDelayVal = New-UiLabel '' 436 118 170
+    $lk4 = New-UiLabel 'Key repeat rate' 620 118 150
+    $ui.KbmRate = New-Object System.Windows.Forms.TrackBar
+    $ui.KbmRate.Minimum = 0; $ui.KbmRate.Maximum = 31; $ui.KbmRate.TickFrequency = 2; $ui.KbmRate.Location = UiPt 770 110; $ui.KbmRate.Size = UiSz 200 40
+    $ui.KbmRateVal = New-UiLabel '' 976 118 100
+    $ui.KbmAccess = New-Object System.Windows.Forms.CheckBox
+    $ui.KbmAccess.Text = 'Turn off the Sticky / Filter / Toggle Keys shortcuts (no pop-up from pressing Shift 5 times or holding Shift)'
+    $ui.KbmAccess.Location = UiPt 16 160; $ui.KbmAccess.Size = UiSz 800 24
+    $ui.BtnKbmApply = New-UiButton 'Apply' 16 206 110 30 'Top,Left' $true
+    $ui.BtnKbmReload = New-UiButton 'Reload' 132 206 100 30
+    $ui.BtnKbmMouseCpl = New-UiButton 'Windows mouse settings' 238 206 180 30
+    $ui.BtnKbmKbCpl = New-UiButton 'Keyboard properties' 424 206 160 30
+    $ui.KbmNote = New-UiLabel 'Per-game changes (pointer speed, Windows key, ...) are on each profile''s Performance & input page.' 596 212 ($W - 640) 20 'Top,Left,Right'
+    $ui.KbmNote.ForeColor = $script:Theme.Muted
+    $gbK.Controls.AddRange(@($lk1, $ui.KbmSpeed, $ui.KbmSpeedVal, $ui.KbmAccel, $lk2, $ui.KbmScroll, $ui.KbmScrollPage, $lk3, $ui.KbmDelay, $ui.KbmDelayVal, $lk4, $ui.KbmRate, $ui.KbmRateVal, $ui.KbmAccess, $ui.BtnKbmApply, $ui.BtnKbmReload, $ui.BtnKbmMouseCpl, $ui.BtnKbmKbCpl, $ui.KbmNote))
+    $gbD = New-Object System.Windows.Forms.GroupBox
+    $gbD.Text = 'Keyboards and mice'
+    $gbD.Location = UiPt 12 270; $gbD.Size = UiSz ($W - 24) ($H - 278); $gbD.Anchor = 'Top,Bottom,Left,Right'
+    $ui.KbmList = New-UiListView 12 24 ($W - 48) ($H - 278 - 104) @('Device', 300, 'Type', 80, 'Connection', 100, 'VID / PID', 110, 'Vendor software', 200, 'Instance ID', 300)
+    $ui.KbmAppsText = New-UiLabel '' 12 ($H - 278 - 74) ($W - 48) 20 'Bottom,Left,Right'
+    $ui.KbmAppsText.ForeColor = $script:Theme.Muted
+    $ui.BtnKbmWoot = New-UiButton 'Open Wootility' 12 ($H - 278 - 46) 130 30 'Bottom,Left'
+    $ui.BtnKbmGhub = New-UiButton 'Open Logitech G HUB' 148 ($H - 278 - 46) 160 30 'Bottom,Left'
+    $ui.BtnKbmRescan = New-UiButton 'Rescan' 314 ($H - 278 - 46) 100 30 'Bottom,Left'
+    $lk5 = New-UiLabel 'Wooting and Logitech keep per-game profiles in their own software and on the device. To have one open with a game, add it as a companion app in that profile.' 424 ($H - 278 - 50) ($W - 472) 36 'Bottom,Left,Right'
+    $lk5.ForeColor = $script:Theme.Muted
+    $gbD.Controls.AddRange(@($ui.KbmList, $ui.KbmAppsText, $ui.BtnKbmWoot, $ui.BtnKbmGhub, $ui.BtnKbmRescan, $lk5))
+    $cKbm.Controls.AddRange(@($gbK, $gbD))
+
+    # ================= VR tab =================
+    $gbV = New-Object System.Windows.Forms.GroupBox
+    $gbV.Text = 'SteamVR and headset'
+    $gbV.Location = UiPt 12 8; $gbV.Size = UiSz ($W - 24) 300; $gbV.Anchor = 'Top,Left,Right'
+    $ui.VrStatus = New-Object System.Windows.Forms.TextBox
+    $ui.VrStatus.Multiline = $true; $ui.VrStatus.ReadOnly = $true; $ui.VrStatus.ScrollBars = 'Vertical'; $ui.VrStatus.WordWrap = $false
+    $ui.VrStatus.Font = New-Object System.Drawing.Font('Consolas', 9); $ui.VrStatus.BackColor = $script:Theme.Surface
+    $ui.VrStatus.Location = UiPt 16 24; $ui.VrStatus.Size = UiSz ($W - 56) 220; $ui.VrStatus.Anchor = 'Top,Left,Right'
+    $ui.BtnVrStart = New-UiButton 'Start SteamVR' 16 254 130 30 'Top,Left' $true
+    $ui.BtnVrRestart = New-UiButton 'Restart SteamVR' 152 254 140 30
+    $ui.BtnVrRefresh = New-UiButton 'Refresh' 298 254 100 30
+    $ui.BtnVrProfile = New-UiButton 'Create a VR profile' 404 254 160 30
+    $gbV.Controls.AddRange(@($ui.VrStatus, $ui.BtnVrStart, $ui.BtnVrRestart, $ui.BtnVrRefresh, $ui.BtnVrProfile))
+    $gbT = New-Object System.Windows.Forms.GroupBox
+    $gbT.Text = 'Stability tweaks for VR'
+    $gbT.Location = UiPt 12 318; $gbT.Size = UiSz ($W - 24) ($H - 326); $gbT.Anchor = 'Top,Bottom,Left,Right'
+    $ui.BtnVrPower = New-UiButton 'Apply / revert' 16 26 130 30
+    $lv1 = New-UiLabel 'Keep the headset''s USB devices powered (no "allow the computer to turn off this device"): helps with "headset not detected" and USB drop-outs.' 156 26 ($W - 320) 34 'Top,Left,Right'
+    $ui.VrPowerState = New-UiLabel '' ($W - 160) 32 120 20 'Top,Right'
+    $ui.BtnVrUsb = New-UiButton 'Apply / revert' 16 70 130 30
+    $lv2 = New-UiLabel 'USB selective suspend off (current power plan): stops Windows idling the ports the headset, base-station dongles and controllers use.' 156 70 ($W - 320) 34 'Top,Left,Right'
+    $ui.VrUsbState = New-UiLabel '' ($W - 160) 76 120 20 'Top,Right'
+    $lv3 = New-UiLabel ("Tips:`n" +
+        "- Create a VR profile (above) so the headset's speakers and mic, USB settings and companion apps switch on with SteamVR.`n" +
+        "- SteamVR can also switch audio itself (SteamVR settings > Audio). Let only one of them do it, or they will undo each other.`n" +
+        "- Audio mirroring (Audio tab) can play the headset's sound on your speakers or a capture device at the same time.`n" +
+        "- Mic hotkeys work with the headset mic, for push-to-talk in VR.`n" +
+        "- Controller battery, tracking and base stations are shown in SteamVR itself.") 16 116 ($W - 64) 130 'Top,Left,Right'
+    $lv3.ForeColor = $script:Theme.Muted
+    $gbT.Controls.AddRange(@($ui.BtnVrPower, $lv1, $ui.VrPowerState, $ui.BtnVrUsb, $lv2, $ui.VrUsbState, $lv3))
+    $cVr.Controls.AddRange(@($gbV, $gbT))
 
     # ================= Controller Test tab =================
     $ui.JoyCombo = New-Object System.Windows.Forms.ComboBox
@@ -11504,7 +12058,7 @@ function Initialize-ManagerWindow {
     $cUsb.Controls.AddRange(@($uh, $ui.BtnUsbRefresh, $ui.UsbOnlyGames, $ui.UsbDetails, $ui.BtnUsbExpand, $ui.BtnUsbCollapse, $ui.BtnUsbCopy, $ui.UsbTree, $lus, $ui.UsbSummary))
 
     # Dock every canvas into its page now that all controls are placed
-    foreach ($pair in @(@($pgDash, $cDash), @($pgProf, $cProf), @($pgDev, $cDev), @($pgTest, $cTest), @($pgIds, $cIds), @($pgUsb, $cUsb), @($pgAud, $cAud), @($pgMic, $cMic), @($pgTw, $cTw), @($pgLog, $cLog), @($pc, $cPc), @($pau, $cPau), @($pp, $cPp))) {
+    foreach ($pair in @(@($pgDash, $cDash), @($pgProf, $cProf), @($pgDev, $cDev), @($pgTest, $cTest), @($pgIds, $cIds), @($pgUsb, $cUsb), @($pgAud, $cAud), @($pgMic, $cMic), @($pgTw, $cTw), @($pgLog, $cLog), @($pgKbm, $cKbm), @($pgVr, $cVr), @($pc, $cPc), @($pau, $cPau), @($pp, $cPp))) {
         Attach-UiCanvas $pair[0] $pair[1]
     }
 
@@ -11878,8 +12432,29 @@ function Register-ManagerEvents {
                 }
             }
             'Log'     { Refresh-LogView }
+            'Input'   { Fill-KbmPage }
+            'VR'      { Fill-VrPage }
         }
     })
+
+    # ----- Keyboard & Mouse tab -----
+    foreach ($tb in @($ui.KbmSpeed, $ui.KbmDelay, $ui.KbmRate)) { $tb.Add_ValueChanged({ Update-KbmLabels }) }
+    $ui.KbmScrollPage.Add_CheckedChanged({ $script:UI.KbmScroll.Enabled = -not $script:UI.KbmScrollPage.Checked })
+    $ui.BtnKbmApply.Add_Click({ try { Save-KbmSettings } catch { Write-Log "Keyboard/mouse settings error: $($_.Exception.Message)" } })
+    $ui.BtnKbmReload.Add_Click({ Fill-KbmPage })
+    $ui.BtnKbmRescan.Add_Click({ Fill-KbmPage })
+    $ui.BtnKbmMouseCpl.Add_Click({ try { Start-Process 'ms-settings:mousetouchpad' } catch { Start-Process 'control.exe' 'main.cpl' } })
+    $ui.BtnKbmKbCpl.Add_Click({ try { Start-Process 'control.exe' 'keyboard' } catch { } })
+    $ui.BtnKbmWoot.Add_Click({ $a = @($script:UI.KbmApps | Where-Object { $_.Name -eq 'Wootility' -and $_.Path }); if ($a.Count) { Start-Process -FilePath $a[0].Path } })
+    $ui.BtnKbmGhub.Add_Click({ $a = @($script:UI.KbmApps | Where-Object { $_.Name -eq 'Logitech G HUB' -and $_.Path }); if ($a.Count) { Start-Process -FilePath $a[0].Path } })
+
+    # ----- VR tab -----
+    $ui.BtnVrStart.Add_Click({ Start-Process 'steam://rungameid/250820'; $script:UI.StatusText.Text = 'Starting SteamVR...' })
+    $ui.BtnVrRestart.Add_Click({ try { Restart-SteamVr } catch { Write-Log "SteamVR restart error: $($_.Exception.Message)" } })
+    $ui.BtnVrRefresh.Add_Click({ Fill-VrPage })
+    $ui.BtnVrProfile.Add_Click({ try { New-VrProfile } catch { Write-Log "VR profile error: $($_.Exception.Message)" } })
+    $ui.BtnVrPower.Add_Click({ Invoke-VrTweak 'VrPowerSaveOff' })
+    $ui.BtnVrUsb.Add_Click({ Invoke-VrTweak 'UsbSuspendOff' })
 
     # ----- Profiles list -----
     $ui.ProfileList.Add_DrawItem({
@@ -12025,6 +12600,13 @@ function Register-ManagerEvents {
         $p.Perf.MouseAccelOff = $script:UI.PerfMouse.Checked
         $p.Perf.FlushDns = $script:UI.PerfDns.Checked
         $p.Perf.TriggerPriority = $script:PriorityChoices[[Math]::Max(0, $script:UI.PerfPrio.SelectedIndex)]
+        $p.Perf.PointerSpeed = [Math]::Max(0, $script:UI.PerfPointer.SelectedIndex)
+        $si = $script:UI.PerfScroll.SelectedIndex
+        $p.Perf.ScrollLines = if ($si -eq 21) { -1 } else { [Math]::Max(0, $si) }
+        $p.Perf.KeyDelay = $script:UI.PerfKeyDelay.SelectedIndex - 1
+        $p.Perf.KeyRate = $script:UI.PerfKeyRate.SelectedIndex - 1
+        $p.Perf.BlockWinKey = $script:UI.PerfWinKey.Checked
+        $p.Perf.AccessKeysOff = $script:UI.PerfAccess.Checked
         Save-Config
         Write-Log "Updated performance options for '$($p.Name)' (plan '$($p.Perf.PowerPlanName)', USB suspend off $($p.Perf.UsbSuspendOff), mouse accel off $($p.Perf.MouseAccelOff), DNS flush $($p.Perf.FlushDns), priority $($p.Perf.TriggerPriority))."
         if ($script:ActiveProfileName -eq $p.Name) {
