@@ -4,9 +4,7 @@
 
 A lightweight Windows system tray utility that switches your rig to match the game you're running: game controllers (VIRPIL, Simucube, Heusinkveld, Xbox, PlayStation and more), companion apps (such as **JoyToKey**, **SimHub** or **VoiceAttack**), default audio devices and audio mirroring, microphone hotkeys, keyboard and mouse settings, VR and performance tweaks. It's all one open PowerShell script.
 
-**Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude.
-
-This tool is designed for me. If you find a use, awesome!
+**Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude. This tool is designed for me. If you find a use, awesome!
 
 **Current version: 8.8.4**
 
@@ -52,6 +50,8 @@ If you later launch a same-or-newer version from somewhere else (for example `Do
 
 ## Features
 
+![RigSwitch dashboard in dark mode](screenshots/dashboard.png)
+
 - **Joystick IDs (new in 6.3):** Checks each of Windows' 16 game controller IDs and shows which ones games can actually use. It finds broken, leftover and duplicate IDs and connected controllers with no ID. One click fixes them. You can also move or swap IDs, rebuild the whole list, reset Windows' cached controller data, and remove ghost devices. Every change is backed up first.
 - **Dashboard (new in 6.2):** The manager opens on a status overview: active profile, controllers, mic hotkeys, power plan and tweaks, audio, per-profile usage stats, recent activity, and quick actions.
 - **Manager window (new in 6.1):** One window to create and manage everything, with tabs for Profiles, Devices, Audio, Mic Hotkeys, Tweaks, and Log. Device scans run in the background with progress bars, so the window stays responsive.
@@ -75,6 +75,8 @@ If you later launch a same-or-newer version from somewhere else (for example `Do
 ## What's new
 
 ### Displays (8.8)
+
+![Displays page: monitors and saved layouts](screenshots/displays.png)
 
 A new **Displays** page (under **Set up**) and a **Displays** page in each profile.
 
@@ -187,6 +189,8 @@ Nothing moved inside the pages, so every button and setting is where it was befo
 
 ### Manager window
 
+![Profile editor: controllers ticked for the Space profile](screenshots/profiles.png)
+
 Double-click the tray icon, or right-click it and choose **Open RigSwitch...**. Closing the window keeps the app running in the tray.
 
 The header shows the active profile and the mic state, with **Pause poller** and **Settings** buttons. The status bar at the bottom shows what the app is doing, with a progress bar during slow tasks.
@@ -261,6 +265,8 @@ The tray tooltip shows the active profile and, while mic hotkeys are on, whether
 
 If Windows gives a USB audio device a new ID (it shows up as "2- USB Audio Device" after a port change or reinstall), the app finds it again by name, uses it, and updates the saved setting. This applies to profile audio, the main defaults, and the microphones that mic hotkeys control. A device that's genuinely unplugged is skipped, and the next choice is used: the profile's setting first, then the main default.
 ### Audio mirroring
+
+![Audio tab: main default devices, mirror output and format matching](screenshots/audio.png)
 
 Plays whatever your default output plays on other output devices at the same time, for example headphones, a digital-output speaker and a capture device.
 
@@ -367,6 +373,8 @@ Hover over any tab, button, checkbox, list or drop-down, in the manager window o
 
 ### Extra interfaces of game controllers
 
+![Devices tab: game controllers, their extra interfaces and the profiles that use them](screenshots/devices.png)
+
 Some controllers expose more than one HID interface under the same VID/PID: for example, an Apex dash has a joystick interface plus a vendor-defined interface for its lights and display. The Devices tab always lists these extra interfaces, indented under the controller's name, with Type **Extra interface**. You don't need **Show all USB HID devices** to see them, and they can be enabled or disabled like any other device. They don't appear in a profile's controller list unless that list's own **Show all USB HID devices** box is ticked.
 
 ### What keeps the PC awake
@@ -383,6 +391,8 @@ The note under the list says when Windows last counted user input. It also lists
 The check turns on **Show all USB HID devices**, which also lists keyboards and mice. They're shown for information only: the app never disables them and they can't be added to a profile. The controller reader on the Controller Test tab pauses during the check and restarts the next time you open that tab.
 
 ### Joystick IDs
+
+![Joystick IDs tab](screenshots/joystick-ids.png)
 
 Windows keeps a list of up to 16 game controller IDs. ID 1 in Game Controllers (`joy.cpl`) is the first entry, and DirectInput games and older joystick APIs use the same list. If a controller's ID entry goes bad, games and `joy.cpl` stop seeing the controller. Software that reads it directly, such as the maker's configuration tool or this app's Controller Test, still works.
 
@@ -451,6 +461,8 @@ There are three ways to fix it:
 - IDs are stored per Windows account. If the app runs under a different admin account than the one you sign in with, the tab warns you, because changes would go to the wrong account.
 
 ### USB ports
+
+![USB Ports tab: where each game controller is plugged in](screenshots/usb-ports.png)
 
 Shows the whole USB tree:
 - **USB controllers:** each one, with how many USB devices sit on it.
