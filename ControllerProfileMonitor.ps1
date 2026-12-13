@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '6.9.5'
+$script:AppVersion  = '7.0.0'
 $script:AppName     = 'Controller Profile Monitor'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrl = 'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/ControllerProfileMonitor.ps1'
@@ -2448,6 +2448,483 @@ public class InputActivity : NativeWindow
 $script:InputActivityOk = $false
 try { [void](Import-CachedType 'InputActivity' $script:InputActivitySource @('System.Windows.Forms') 'InputActivity'); $script:InputActivityOk = $true } catch { $script:InputActivityError = $_.Exception.Message }
 
+# ---------- Audio mirroring engine (WASAPI loopback -> other outputs) and device-format tools ----------
+# Captures what the default output plays (loopback) and writes it to other output devices in shared mode.
+# Windows converts sample rate / channels per target (AUTOCONVERTPCM); drift is kept in check by dropping or holding
+# a few milliseconds. Runs on its own MTA thread with "Pro Audio" scheduling and a 1 ms timer.
+$script:AudioMirrorSource = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace AudioMirrorNs
+{
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumeratorM
+    {
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+        [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDeviceM endpoint);
+        [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDeviceM device);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceM
+    {
+        [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+        [PreserveSig] int OpenPropertyStore(int access, out IntPtr properties);
+        [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+        [PreserveSig] int GetState(out int state);
+    }
+
+    [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioClientM
+    {
+        [PreserveSig] int Initialize(int shareMode, int streamFlags, long bufferDuration, long periodicity, IntPtr format, IntPtr sessionGuid);
+        [PreserveSig] int GetBufferSize(out uint frames);
+        [PreserveSig] int GetStreamLatency(out long latency);
+        [PreserveSig] int GetCurrentPadding(out uint frames);
+        [PreserveSig] int IsFormatSupported(int shareMode, IntPtr format, out IntPtr closest);
+        [PreserveSig] int GetMixFormat(out IntPtr format);
+        [PreserveSig] int GetDevicePeriod(out long defaultPeriod, out long minimumPeriod);
+        [PreserveSig] int Start();
+        [PreserveSig] int Stop();
+        [PreserveSig] int Reset();
+        [PreserveSig] int SetEventHandle(IntPtr handle);
+        [PreserveSig] int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+    }
+
+    [ComImport, Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioCaptureClientM
+    {
+        [PreserveSig] int GetBuffer(out IntPtr data, out uint frames, out uint flags, out ulong devicePosition, out ulong qpcPosition);
+        [PreserveSig] int ReleaseBuffer(uint frames);
+        [PreserveSig] int GetNextPacketSize(out uint frames);
+    }
+
+    [ComImport, Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioRenderClientM
+    {
+        [PreserveSig] int GetBuffer(uint frames, out IntPtr data);
+        [PreserveSig] int ReleaseBuffer(uint frames, uint flags);
+    }
+
+    // Undocumented, long-stable interface behind the Sound control panel (format get/set)
+    [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPolicyConfigM
+    {
+        [PreserveSig] int GetMixFormat([MarshalAs(UnmanagedType.LPWStr)] string id, out IntPtr format);
+        [PreserveSig] int GetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, int useDefault, out IntPtr format);
+        [PreserveSig] int ResetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id);
+        [PreserveSig] int SetDeviceFormat([MarshalAs(UnmanagedType.LPWStr)] string id, IntPtr endpointFormat, IntPtr mixFormat);
+    }
+
+    static class Native
+    {
+        public static readonly Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+        public static readonly Guid IID_Capture = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+        public static readonly Guid IID_Render = new Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
+        [DllImport("winmm.dll")] public static extern int timeBeginPeriod(int ms);
+        [DllImport("winmm.dll")] public static extern int timeEndPeriod(int ms);
+        [DllImport("avrt.dll", CharSet = CharSet.Unicode)] public static extern IntPtr AvSetMmThreadCharacteristics(string task, ref int index);
+        [DllImport("avrt.dll")] public static extern bool AvRevertMmThreadCharacteristics(IntPtr handle);
+        [DllImport("ole32.dll")] public static extern void CoTaskMemFree(IntPtr p);
+
+        public static IMMDeviceEnumeratorM Enumerator()
+        {
+            return (IMMDeviceEnumeratorM)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")));
+        }
+        public static object PolicyConfig()
+        {
+            return Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")));
+        }
+        public static IAudioClientM Client(IMMDeviceEnumeratorM en, string id, out string deviceId)
+        {
+            IMMDeviceM dev;
+            int hr = string.IsNullOrEmpty(id) ? en.GetDefaultAudioEndpoint(0, 0, out dev) : en.GetDevice(id, out dev);
+            if (hr != 0) throw new COMException("Device not found", hr);
+            dev.GetId(out deviceId);
+            Guid iid = IID_IAudioClient;
+            object o;
+            hr = dev.Activate(ref iid, 23, IntPtr.Zero, out o);
+            if (hr != 0) throw new COMException("Activate failed", hr);
+            return (IAudioClientM)o;
+        }
+    }
+
+    class Target
+    {
+        public string Id;
+        public int DelayFrames;
+        public IAudioClientM Client;
+        public IAudioRenderClientM Render;
+        public uint BufferFrames;
+        public byte[] Ring;
+        public int RingStart, RingBytes;
+        public string Error = "";
+        public bool Alive;
+        public int Underruns, Drops;
+        public double LatencyMs;
+    }
+
+    public static class AudioMirror
+    {
+        static Thread worker;
+        static volatile bool run;
+        static readonly object sync = new object();
+        static string wantSource = "";
+        static string[] wantTargets = new string[0];
+        static int[] wantDelays = new int[0];
+        static int bufferMs = 15;
+        static List<Target> targets = new List<Target>();
+        public static string SourceId = "";
+        public static string LastError = "";
+        public static bool Running { get { return worker != null && worker.IsAlive; } }
+
+        // sourceId "" = current default output. delaysMs: extra delay per target. buffer: target fill in ms (lower = less delay, more risk of crackle)
+        public static void Start(string sourceId, string[] targetIds, int[] delaysMs, int buffer)
+        {
+            Stop();
+            wantSource = sourceId ?? "";
+            wantTargets = targetIds ?? new string[0];
+            wantDelays = delaysMs ?? new int[0];
+            bufferMs = Math.Max(3, Math.Min(100, buffer));
+            LastError = "";
+            run = true;
+            worker = new Thread(Loop);
+            worker.IsBackground = true;
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.Priority = ThreadPriority.Highest;
+            worker.Start();
+        }
+
+        public static void Stop()
+        {
+            run = false;
+            Thread t = worker;
+            if (t != null && t.IsAlive) t.Join(2000);
+            worker = null;
+        }
+
+        // Windows' current default output device ID ("" if none)
+        public static string DefaultRenderId()
+        {
+            try
+            {
+                IMMDeviceEnumeratorM en = Native.Enumerator();
+                IMMDeviceM d;
+                if (en.GetDefaultAudioEndpoint(0, 0, out d) != 0 || d == null) return "";
+                string id;
+                d.GetId(out id);
+                return id ?? "";
+            }
+            catch { return ""; }
+        }
+
+        // "SRC|id|error" then one "TGT|id|alive|latencyMs|underruns|drops|error" per target
+        public static string[] Status()
+        {
+            List<string> s = new List<string>();
+            lock (sync)
+            {
+                s.Add("SRC|" + SourceId + "|" + LastError + "|" + (Running ? "1" : "0"));
+                foreach (Target t in targets)
+                    s.Add("TGT|" + t.Id + "|" + (t.Alive ? "1" : "0") + "|" + t.LatencyMs.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "|" + t.Underruns + "|" + t.Drops + "|" + t.Error);
+            }
+            return s.ToArray();
+        }
+
+        static void Loop()
+        {
+            int mmIndex = 0;
+            IntPtr mm = IntPtr.Zero;
+            IntPtr fmt = IntPtr.Zero;
+            IAudioClientM src = null;
+            Native.timeBeginPeriod(1);
+            try
+            {
+                mm = Native.AvSetMmThreadCharacteristics("Pro Audio", ref mmIndex);
+                IMMDeviceEnumeratorM en = Native.Enumerator();
+                string sid;
+                src = Native.Client(en, wantSource, out sid);
+                lock (sync) { SourceId = sid; }
+                int hr = src.GetMixFormat(out fmt);
+                if (hr != 0) throw new COMException("GetMixFormat failed", hr);
+                int rate = Marshal.ReadInt32(fmt, 4);
+                int block = Marshal.ReadInt16(fmt, 12);
+                hr = src.Initialize(0, 0x00020000, 200000, 0, fmt, IntPtr.Zero);   // shared, loopback, 20 ms
+                if (hr != 0) throw new COMException("Loopback initialise failed", hr);
+                Guid ic = Native.IID_Capture;
+                object co;
+                src.GetService(ref ic, out co);
+                IAudioCaptureClientM cap = (IAudioCaptureClientM)co;
+
+                List<Target> list = new List<Target>();
+                for (int i = 0; i < wantTargets.Length; i++)
+                {
+                    Target t = new Target();
+                    t.Id = wantTargets[i];
+                    t.DelayFrames = (i < wantDelays.Length ? Math.Max(0, wantDelays[i]) : 0) * rate / 1000;
+                    t.Ring = new byte[rate * block * 2];
+                    try
+                    {
+                        string tid;
+                        t.Client = Native.Client(en, t.Id, out tid);
+                        // shared, AUTOCONVERTPCM | SRC_DEFAULT_QUALITY: Windows converts rate/channels for this device
+                        int h = t.Client.Initialize(0, unchecked((int)0x88000000), 400000, 0, fmt, IntPtr.Zero);
+                        if (h != 0) throw new COMException("Initialise failed", h);
+                        t.Client.GetBufferSize(out t.BufferFrames);
+                        Guid ir = Native.IID_Render;
+                        object ro;
+                        t.Client.GetService(ref ir, out ro);
+                        t.Render = (IAudioRenderClientM)ro;
+                        t.Client.Start();
+                        t.Alive = true;
+                    }
+                    catch (Exception ex) { t.Error = ex.Message + (ex is COMException ? " (0x" + ((COMException)ex).ErrorCode.ToString("X8") + ")" : ""); t.Alive = false; }
+                    list.Add(t);
+                }
+                lock (sync) { targets = list; }
+                src.Start();
+
+                int fill = bufferMs * rate / 1000;
+                int slack = Math.Max(fill, 20 * rate / 1000);
+                while (run)
+                {
+                    uint packet;
+                    hr = cap.GetNextPacketSize(out packet);
+                    if (hr != 0) throw new COMException("Source device stopped", hr);
+                    while (packet > 0)
+                    {
+                        IntPtr data; uint frames, flags; ulong p1, p2;
+                        hr = cap.GetBuffer(out data, out frames, out flags, out p1, out p2);
+                        if (hr != 0) break;
+                        int bytes = (int)frames * block;
+                        bool silent = (flags & 0x2) != 0;
+                        foreach (Target t in list)
+                        {
+                            if (!t.Alive) continue;
+                            Push(t, data, bytes, silent);
+                        }
+                        cap.ReleaseBuffer(frames);
+                        cap.GetNextPacketSize(out packet);
+                    }
+
+                    foreach (Target t in list)
+                    {
+                        if (!t.Alive) continue;
+                        try
+                        {
+                            uint pad;
+                            int h = t.Client.GetCurrentPadding(out pad);
+                            if (h != 0) throw new COMException("Device stopped", h);
+                            int ringFrames = t.RingBytes / block;
+                            int hold = t.DelayFrames;
+                            // Drift / backlog: never let the queue grow past fill + delay + slack
+                            int max = fill + hold + slack;
+                            if (ringFrames > max)
+                            {
+                                int drop = ringFrames - (fill + hold);
+                                t.RingStart = (t.RingStart + drop * block) % t.Ring.Length;
+                                t.RingBytes -= drop * block;
+                                ringFrames -= drop;
+                                t.Drops++;
+                            }
+                            int want = fill - (int)pad;
+                            int avail = ringFrames - hold;
+                            int n = Math.Min(Math.Min(want, avail), (int)t.BufferFrames - (int)pad);
+                            if (pad == 0 && avail <= 0 && ringFrames > 0) t.Underruns++;
+                            if (n > 0)
+                            {
+                                IntPtr dst;
+                                h = t.Render.GetBuffer((uint)n, out dst);
+                                if (h == 0)
+                                {
+                                    int bytes = n * block;
+                                    int first = Math.Min(bytes, t.Ring.Length - t.RingStart);
+                                    Marshal.Copy(t.Ring, t.RingStart, dst, first);
+                                    if (bytes > first) Marshal.Copy(t.Ring, 0, new IntPtr(dst.ToInt64() + first), bytes - first);
+                                    t.RingStart = (t.RingStart + bytes) % t.Ring.Length;
+                                    t.RingBytes -= bytes;
+                                    t.Render.ReleaseBuffer((uint)n, 0);
+                                    pad += (uint)n;
+                                }
+                            }
+                            t.LatencyMs = (pad + (uint)(t.RingBytes / block)) * 1000.0 / rate;
+                        }
+                        catch (Exception ex) { t.Alive = false; t.Error = ex.Message; }
+                    }
+                    Thread.Sleep(1);
+                }
+                foreach (Target t in list) { try { if (t.Client != null) t.Client.Stop(); } catch { } }
+                src.Stop();
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.Message + (ex is COMException ? " (0x" + ((COMException)ex).ErrorCode.ToString("X8") + ")" : "");
+            }
+            finally
+            {
+                if (fmt != IntPtr.Zero) Native.CoTaskMemFree(fmt);
+                if (mm != IntPtr.Zero) Native.AvRevertMmThreadCharacteristics(mm);
+                Native.timeEndPeriod(1);
+            }
+        }
+
+        static void Push(Target t, IntPtr data, int bytes, bool silent)
+        {
+            if (bytes > t.Ring.Length) return;
+            if (t.RingBytes + bytes > t.Ring.Length)
+            {
+                int drop = t.RingBytes + bytes - t.Ring.Length;
+                t.RingStart = (t.RingStart + drop) % t.Ring.Length;
+                t.RingBytes -= drop;
+                t.Drops++;
+            }
+            int end = (t.RingStart + t.RingBytes) % t.Ring.Length;
+            int first = Math.Min(bytes, t.Ring.Length - end);
+            if (silent || data == IntPtr.Zero)
+            {
+                Array.Clear(t.Ring, end, first);
+                if (bytes > first) Array.Clear(t.Ring, 0, bytes - first);
+            }
+            else
+            {
+                Marshal.Copy(data, t.Ring, end, first);
+                if (bytes > first) Marshal.Copy(new IntPtr(data.ToInt64() + first), t.Ring, 0, bytes - first);
+            }
+            t.RingBytes += bytes;
+        }
+    }
+
+    // Reads and sets the shared-mode format of audio devices (what the Sound control panel's "Default Format" does)
+    public static class AudioFormatTool
+    {
+        static byte[] Copy(IntPtr p)
+        {
+            if (p == IntPtr.Zero) return null;
+            int cb = Marshal.ReadInt16(p, 16);
+            int tag = Marshal.ReadInt16(p, 0) & 0xFFFF;
+            int size = 18 + (tag == 0xFFFE ? Math.Max(22, cb) : cb);
+            byte[] b = new byte[size];
+            Marshal.Copy(p, b, 0, size);
+            return b;
+        }
+
+        // "rate|bits|channels" of the device's current format, or "" if unknown
+        public static string Describe(string id)
+        {
+            try
+            {
+                IPolicyConfigM pc = (IPolicyConfigM)Native.PolicyConfig();
+                IntPtr p;
+                if (pc.GetDeviceFormat(id, 0, out p) != 0 || p == IntPtr.Zero) return "";
+                string r = Marshal.ReadInt32(p, 4) + "|" + Marshal.ReadInt16(p, 14) + "|" + Marshal.ReadInt16(p, 2);
+                Native.CoTaskMemFree(p);
+                return r;
+            }
+            catch { return ""; }
+        }
+
+        // Base64 of the device format and mix format, for undo
+        public static string Backup(string id)
+        {
+            try
+            {
+                IPolicyConfigM pc = (IPolicyConfigM)Native.PolicyConfig();
+                IntPtr d, m;
+                if (pc.GetDeviceFormat(id, 0, out d) != 0) return "";
+                if (pc.GetMixFormat(id, out m) != 0) { Native.CoTaskMemFree(d); return ""; }
+                string r = Convert.ToBase64String(Copy(d)) + "|" + Convert.ToBase64String(Copy(m));
+                Native.CoTaskMemFree(d); Native.CoTaskMemFree(m);
+                return r;
+            }
+            catch { return ""; }
+        }
+
+        public static bool Restore(string id, string backup)
+        {
+            try
+            {
+                string[] parts = backup.Split('|');
+                byte[] d = Convert.FromBase64String(parts[0]), m = Convert.FromBase64String(parts[1]);
+                IntPtr pd = Marshal.AllocHGlobal(d.Length), pm = Marshal.AllocHGlobal(m.Length);
+                try
+                {
+                    Marshal.Copy(d, 0, pd, d.Length); Marshal.Copy(m, 0, pm, m.Length);
+                    IPolicyConfigM pc = (IPolicyConfigM)Native.PolicyConfig();
+                    return pc.SetDeviceFormat(id, pd, pm) == 0;
+                }
+                finally { Marshal.FreeHGlobal(pd); Marshal.FreeHGlobal(pm); }
+            }
+            catch { return false; }
+        }
+
+        static byte[] Ext(int rate, int channels, int container, int valid, int mask, bool isFloat)
+        {
+            byte[] b = new byte[40];
+            int block = channels * container / 8;
+            BitConverter.GetBytes((short)-2).CopyTo(b, 0);            // WAVE_FORMAT_EXTENSIBLE
+            BitConverter.GetBytes((short)channels).CopyTo(b, 2);
+            BitConverter.GetBytes(rate).CopyTo(b, 4);
+            BitConverter.GetBytes(rate * block).CopyTo(b, 8);
+            BitConverter.GetBytes((short)block).CopyTo(b, 12);
+            BitConverter.GetBytes((short)container).CopyTo(b, 14);
+            BitConverter.GetBytes((short)22).CopyTo(b, 16);
+            BitConverter.GetBytes((short)valid).CopyTo(b, 18);
+            BitConverter.GetBytes(mask).CopyTo(b, 20);
+            Guid sub = isFloat ? new Guid("00000003-0000-0010-8000-00aa00389b71") : new Guid("00000001-0000-0010-8000-00aa00389b71");
+            sub.ToByteArray().CopyTo(b, 24);
+            return b;
+        }
+
+        // Sets the device to 48 kHz at the best bit depth it supports natively (24 packed, 24-in-32, then 16).
+        // Returns "48000 Hz, 24-bit" style text, or "" if nothing suitable was accepted.
+        public static string SetTo48k(string id)
+        {
+            try
+            {
+                IMMDeviceEnumeratorM en = Native.Enumerator();
+                string did;
+                IAudioClientM ac = Native.Client(en, id, out did);
+                IntPtr mix;
+                if (ac.GetMixFormat(out mix) != 0) return "";
+                int channels = Marshal.ReadInt16(mix, 2);
+                int tag = Marshal.ReadInt16(mix, 0) & 0xFFFF;
+                int mask = tag == 0xFFFE ? Marshal.ReadInt32(mix, 20) : (channels == 1 ? 0x4 : channels == 2 ? 0x3 : 0);
+                Native.CoTaskMemFree(mix);
+                int[,] tries = { { 24, 24 }, { 32, 24 }, { 16, 16 } };
+                for (int i = 0; i < 3; i++)
+                {
+                    byte[] dev = Ext(48000, channels, tries[i, 0], tries[i, 1], mask, false);
+                    IntPtr p = Marshal.AllocHGlobal(dev.Length);
+                    Marshal.Copy(dev, 0, p, dev.Length);
+                    try
+                    {
+                        IntPtr closest;
+                        if (ac.IsFormatSupported(1, p, out closest) != 0) continue;   // exclusive-mode check = native support
+                        byte[] mx = Ext(48000, channels, 32, 32, mask, true);
+                        IntPtr pm = Marshal.AllocHGlobal(mx.Length);
+                        Marshal.Copy(mx, 0, pm, mx.Length);
+                        try
+                        {
+                            IPolicyConfigM pc = (IPolicyConfigM)Native.PolicyConfig();
+                            if (pc.SetDeviceFormat(id, p, pm) == 0) return "48000 Hz, " + tries[i, 1] + "-bit";
+                        }
+                        finally { Marshal.FreeHGlobal(pm); }
+                    }
+                    finally { Marshal.FreeHGlobal(p); }
+                }
+                return "";
+            }
+            catch { return ""; }
+        }
+    }
+}
+'@
+$script:AudioMirrorOk = $false
+try { [void](Import-CachedType 'AudioMirror' $script:AudioMirrorSource @() 'AudioMirrorNs.AudioMirror'); $script:AudioMirrorOk = $true } catch { $script:AudioMirrorError = $_.Exception.Message }
+
 # ---------- Paths & Logging ----------
 $baseDir = if ($script:SourceScriptPath) { Split-Path -Parent $script:SourceScriptPath } else { $script:AppDir }
 $script:BaseIconPng = Join-Path $baseDir 'sc.png'
@@ -2841,10 +3318,11 @@ $script:Profiles = [System.Collections.ArrayList]::new()
 # Main default audio devices Windows returns to when no trigger exe is running and no profile is active.
 # An empty Id means "don't manage that device type".
 $script:DefaultAudio = [pscustomobject]@{
-    OutputId   = ''
-    OutputName = ''
-    InputId    = ''
-    InputName  = ''
+    OutputId      = ''
+    OutputName    = ''
+    InputId       = ''
+    InputName     = ''
+    MirrorTargets = @()   # output devices that play a copy of the default output
 }
 
 # ---------- Push-to-Talk settings model ----------
@@ -2904,6 +3382,7 @@ $script:AppSettings = [pscustomobject]@{
     AutoUpdate        = $false
     LogLevel          = 'Info'
     ShowNotifications = $true
+    MirrorBufferMs    = 15
     AutoFixInterfaces = $true
     CacheCompiledHelpers = $true
     SafetyCheck15s    = $true
@@ -2951,6 +3430,8 @@ function New-ProfileObject([string]$Name) {
         AudioInputId       = ''
         AudioInputName     = ''
         Ptt                = (New-PttSettings -IsProfile $true)
+        MirrorMode         = 'Main'   # Main = use the main mirror list, Off, Custom = MirrorTargets
+        MirrorTargets      = @()
         EnforceDeviceOrder = $false   # re-enable the controllers one by one, in DeviceIds order
         DeviceOrderDelayMs = 750
         Perf               = (New-PerfSettings)
@@ -2967,6 +3448,8 @@ function ConvertTo-ProfileObject($Raw) {
     $o.AudioInputId    = [string]$Raw.AudioInputId
     $o.AudioInputName  = [string]$Raw.AudioInputName
     $o.Ptt             = ConvertTo-PttSettings $Raw.Ptt $true
+    if ($Raw.MirrorMode -in @('Main', 'Off', 'Custom')) { $o.MirrorMode = [string]$Raw.MirrorMode }
+    $o.MirrorTargets   = @(ConvertTo-MirrorTargets $Raw.MirrorTargets)
     $o.EnforceDeviceOrder = [bool]$Raw.EnforceDeviceOrder
     if ($null -ne $Raw.DeviceOrderDelayMs) { $o.DeviceOrderDelayMs = [Math]::Max(100, [Math]::Min(5000, [int]$Raw.DeviceOrderDelayMs)) }
     $o.Perf = ConvertTo-PerfSettings $Raw.Perf
@@ -3056,6 +3539,7 @@ function Save-Config {
             DefaultAudio = $script:DefaultAudio
             GlobalPtt    = $script:GlobalPtt
             TweakBackups = $script:TweakBackups
+            AudioFormatBackup = $script:AudioFormatBackup
             ProfileStats = $script:ProfileStats
             PerfRestore  = $script:PerfState
             Profiles     = @($script:Profiles)
@@ -3083,6 +3567,7 @@ function Load-Config {
                 if ($null -ne $raw.Settings.AutoCheckUpdates) { $script:AppSettings.AutoCheckUpdates = [bool]$raw.Settings.AutoCheckUpdates }
                 if ($null -ne $raw.Settings.AutoUpdate) { $script:AppSettings.AutoUpdate = [bool]$raw.Settings.AutoUpdate }
                 if ($null -ne $raw.Settings.ShowNotifications) { $script:AppSettings.ShowNotifications = [bool]$raw.Settings.ShowNotifications }
+                if ($null -ne $raw.Settings.MirrorBufferMs) { $script:AppSettings.MirrorBufferMs = [Math]::Max(5, [Math]::Min(60, [int]$raw.Settings.MirrorBufferMs)) }
                 if ($null -ne $raw.Settings.AutoFixInterfaces) { $script:AppSettings.AutoFixInterfaces = [bool]$raw.Settings.AutoFixInterfaces }
                 if ($null -ne $raw.Settings.CacheCompiledHelpers) { $script:AppSettings.CacheCompiledHelpers = [bool]$raw.Settings.CacheCompiledHelpers }
                 if ($null -ne $raw.Settings.SafetyCheck15s) { $script:AppSettings.SafetyCheck15s = [bool]$raw.Settings.SafetyCheck15s }
@@ -3110,11 +3595,15 @@ function Load-Config {
             }
             if ($raw -and $raw.DefaultAudio) {
                 $script:DefaultAudio = [pscustomobject]@{
-                    OutputId   = [string]$raw.DefaultAudio.OutputId
-                    OutputName = [string]$raw.DefaultAudio.OutputName
-                    InputId    = [string]$raw.DefaultAudio.InputId
-                    InputName  = [string]$raw.DefaultAudio.InputName
+                    OutputId      = [string]$raw.DefaultAudio.OutputId
+                    OutputName    = [string]$raw.DefaultAudio.OutputName
+                    InputId       = [string]$raw.DefaultAudio.InputId
+                    InputName     = [string]$raw.DefaultAudio.InputName
+                    MirrorTargets = @(ConvertTo-MirrorTargets $raw.DefaultAudio.MirrorTargets)
                 }
+            }
+            if ($raw -and $raw.AudioFormatBackup) {
+                foreach ($prop in $raw.AudioFormatBackup.PSObject.Properties) { $script:AudioFormatBackup[$prop.Name] = [string]$prop.Value }
             }
             Write-Log "Loaded $($script:Profiles.Count) profile(s) from profiles_config.json."
         } catch {
@@ -4024,6 +4513,189 @@ function New-CustomProfileWizard {
     )
 }
 
+# ---------- Audio mirroring (PowerShell side) ----------
+$script:MirrorSig = ''
+$script:MirrorLastStart = [DateTime]::MinValue
+$script:MirrorTargetsNow = @()
+$script:AudioFormatBackup = @{}
+
+function ConvertTo-MirrorTargets($Raw) {
+    return @(@($Raw) | Where-Object { $_ -and $_.Id } | ForEach-Object {
+        [pscustomobject]@{ Id = [string]$_.Id; Name = [string]$_.Name; DelayMs = [Math]::Max(0, [Math]::Min(500, [int]$_.DelayMs)) }
+    })
+}
+
+# Mirror targets that apply right now: the active profile's own list, none, or the main list
+function Get-EffectiveMirror {
+    $prof = $script:Profiles | Where-Object { $_.Name -eq $script:ActiveProfileName } | Select-Object -First 1
+    if ($prof) {
+        if ($prof.MirrorMode -eq 'Off') { return [pscustomobject]@{ Targets = @(); Source = "profile '$($prof.Name)' (off)" } }
+        if ($prof.MirrorMode -eq 'Custom') { return [pscustomobject]@{ Targets = @($prof.MirrorTargets); Source = "profile '$($prof.Name)'"; Owner = $prof } }
+    }
+    return [pscustomobject]@{ Targets = @($script:DefaultAudio.MirrorTargets); Source = 'main'; Owner = $null }
+}
+
+# Starts, restarts or stops the mirror engine to match the current settings and default output
+function Update-AudioMirror([switch]$Force) {
+    if (-not $script:AudioMirrorOk) { return }
+    try {
+        $eff = Get-EffectiveMirror
+        $eps = @([AudioSwitcher]::GetEndpoints($false))
+        $defId = [AudioMirrorNs.AudioMirror]::DefaultRenderId()
+        $resolved = @()
+        $healed = $false
+        foreach ($t in @($eff.Targets)) {
+            $m = Find-AudioEndpoint $eps ([string]$t.Id) ([string]$t.Name)
+            if (-not $m) { continue }
+            if ($m.Id -ne $t.Id) { $t.Id = [string]$m.Id; $t.Name = [string]$m.Name; $healed = $true }
+            if ($m.Id -eq $defId) { continue }   # never mirror a device into itself
+            $resolved += [pscustomobject]@{ Id = [string]$m.Id; Name = [string]$m.Name; DelayMs = [int]$t.DelayMs }
+        }
+        if ($healed) { try { Save-Config } catch { } }
+        $buffer = [int]$script:AppSettings.MirrorBufferMs
+        $sig = "$defId|$buffer|" + ((@($resolved | ForEach-Object { "$($_.Id)@$($_.DelayMs)" })) -join ',')
+        if ($resolved.Count -eq 0) {
+            if ([AudioMirrorNs.AudioMirror]::Running) { [AudioMirrorNs.AudioMirror]::Stop(); Write-Log 'Audio mirroring stopped.' }
+            $script:MirrorSig = ''; $script:MirrorTargetsNow = @()
+            return
+        }
+        if (-not $Force -and $sig -eq $script:MirrorSig -and [AudioMirrorNs.AudioMirror]::Running) { return }
+        [AudioMirrorNs.AudioMirror]::Start('', [string[]]@($resolved | ForEach-Object { $_.Id }), [int[]]@($resolved | ForEach-Object { $_.DelayMs }), $buffer)
+        $script:MirrorSig = $sig
+        $script:MirrorTargetsNow = $resolved
+        $script:MirrorLastStart = [DateTime]::UtcNow
+        Write-Log "Audio mirroring ($($eff.Source)): default output -> $((@($resolved | ForEach-Object { "$($_.Name)$(if ($_.DelayMs) { " +$($_.DelayMs) ms" })" })) -join ', ') (buffer $buffer ms)."
+    } catch { Write-Log "Audio mirroring error: $($_.Exception.Message)" }
+}
+
+# Every few seconds: restart if the default output changed, the engine died, or a target dropped out
+function Test-AudioMirrorHealth {
+    if (-not $script:AudioMirrorOk -or -not $script:MirrorSig) { return }
+    $since = ([DateTime]::UtcNow - $script:MirrorLastStart).TotalSeconds
+    $running = [AudioMirrorNs.AudioMirror]::Running
+    $src = [AudioMirrorNs.AudioMirror]::SourceId
+    $def = [AudioMirrorNs.AudioMirror]::DefaultRenderId()
+    $dead = @([AudioMirrorNs.AudioMirror]::Status() | Where-Object { $_ -like 'TGT|*' -and ($_ -split '\|')[2] -eq '0' })
+    if ((-not $running -or ($def -and $src -and $def -ne $src)) -and $since -gt 3) {
+        if (-not $running -and [AudioMirrorNs.AudioMirror]::LastError) { Write-Log "Audio mirroring stopped: $([AudioMirrorNs.AudioMirror]::LastError). Restarting." }
+        Update-AudioMirror -Force
+    } elseif ($dead.Count -and $since -gt 30) {
+        Write-Log "Audio mirroring: $($dead.Count) device(s) dropped out ($((@($dead | ForEach-Object { ($_ -split '\|', 7)[6] })) -join '; ')). Restarting."
+        Update-AudioMirror -Force
+    }
+}
+
+# Live per-device status text: id -> "~ 18 ms" / error
+function Get-AudioMirrorStatusMap {
+    $map = @{}
+    if (-not $script:AudioMirrorOk) { return $map }
+    foreach ($l in @([AudioMirrorNs.AudioMirror]::Status())) {
+        $x = $l -split '\|', 7
+        if ($x[0] -ne 'TGT') { continue }
+        $map[$x[1]] = if ($x[2] -eq '1') { "Mirroring, ~$([Math]::Round([double]::Parse($x[3], [Globalization.CultureInfo]::InvariantCulture))) ms$(if ([int]$x[4] -gt 0) { ", $($x[4]) dropout(s)" })" } else { "Error: $($x[6])" }
+    }
+    return $map
+}
+
+# Fills a ticked list of output devices for choosing mirror targets
+function Fill-MirrorList($Lv, $Targets) {
+    $Lv.Tag = 'filling'
+    $Lv.BeginUpdate()
+    try {
+        $Lv.Items.Clear()
+        $eps = @()
+        try { $eps = @([AudioSwitcher]::GetEndpoints($false)) } catch { }
+        $status = Get-AudioMirrorStatusMap
+        $used = @{}
+        foreach ($ep in $eps) {
+            $t = @($Targets | Where-Object { $_ -and ($_.Id -eq $ep.Id -or ((Get-AudioNameKey $_.Name) -and (Get-AudioNameKey $_.Name) -eq (Get-AudioNameKey $ep.Name))) } | Select-Object -First 1)
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$ep.Name)
+            [void]$it.SubItems.Add($(if ($t.Count) { [string]$t[0].DelayMs } else { '0' }))
+            [void]$it.SubItems.Add([string]$status[[string]$ep.Id])
+            $it.Tag = [pscustomobject]@{ Id = [string]$ep.Id; Name = [string]$ep.Name }
+            $it.Checked = [bool]$t.Count
+            if ($t.Count) { $used[[string]$t[0].Id] = $true }
+            [void]$Lv.Items.Add($it)
+        }
+        foreach ($t in @($Targets | Where-Object { $_ -and -not $used.ContainsKey([string]$_.Id) })) {
+            $it = New-Object System.Windows.Forms.ListViewItem("$($t.Name) (Not connected)")
+            [void]$it.SubItems.Add([string]$t.DelayMs)
+            [void]$it.SubItems.Add('')
+            $it.Tag = [pscustomobject]@{ Id = [string]$t.Id; Name = [string]$t.Name }
+            $it.Checked = $true
+            $it.ForeColor = $script:Theme.Muted
+            [void]$Lv.Items.Add($it)
+        }
+    } finally { $Lv.EndUpdate(); $Lv.Tag = $null }
+}
+
+function Get-MirrorListTargets($Lv) {
+    return @($Lv.Items | Where-Object { $_.Checked } | ForEach-Object {
+        $d = 0; [void][int]::TryParse([string]$_.SubItems[1].Text, [ref]$d)
+        [pscustomobject]@{ Id = [string]$_.Tag.Id; Name = [string]$_.Tag.Name; DelayMs = [Math]::Max(0, [Math]::Min(500, $d)) }
+    })
+}
+
+# Refreshes the Status column of a mirror list without rebuilding it
+function Update-MirrorListStatus($Lv) {
+    if (-not $Lv -or $Lv.Items.Count -eq 0) { return }
+    $status = Get-AudioMirrorStatusMap
+    foreach ($it in $Lv.Items) { $it.SubItems[2].Text = [string]$status[[string]$it.Tag.Id] }
+}
+
+# Sets every connected audio device (outputs and inputs) to 48 kHz at its best supported bit depth, with undo
+function Invoke-MatchAudioFormats {
+    if (-not $script:AudioMirrorOk) { [void][System.Windows.Forms.MessageBox]::Show("The audio tools couldn't be loaded: $($script:AudioMirrorError)", $script:AppName); return }
+    $devs = @()
+    foreach ($cap in @($false, $true)) {
+        foreach ($ep in @([AudioSwitcher]::GetEndpoints($cap))) {
+            $cur = [AudioMirrorNs.AudioFormatTool]::Describe([string]$ep.Id)
+            $devs += [pscustomobject]@{ Id = [string]$ep.Id; Name = [string]$ep.Name; Kind = $(if ($cap) { 'Input' } else { 'Output' }); Current = $cur }
+        }
+    }
+    $lines = @($devs | ForEach-Object { $c = $_.Current -split '\|'; "$($_.Kind): $($_.Name) - now $(if ($_.Current) { "$($c[0]) Hz, $($c[1])-bit, $($c[2]) ch" } else { 'unknown' })" })
+    $msg = "Set every connected audio device to the same format (48000 Hz, at the best bit depth each device supports: 24-bit, else 16-bit)?`n`nMatching formats means Windows doesn't have to resample between devices, which lowers mirroring delay and avoids crackles.`n`n$($lines -join "`n")`n`nCurrent settings are saved first; 'Undo format changes' puts them back. Audio may cut out for a moment on each device."
+    if (-not (Confirm-Action 'Match audio formats' $msg)) { return }
+    $wasMirror = [AudioMirrorNs.AudioMirror]::Running
+    [AudioMirrorNs.AudioMirror]::Stop()
+    $done = @(); $failed = @()
+    Set-Busy 'Matching audio formats...'
+    try {
+        foreach ($d in $devs) {
+            if (-not $script:AudioFormatBackup.ContainsKey($d.Id)) {
+                $b = [AudioMirrorNs.AudioFormatTool]::Backup($d.Id)
+                if ($b) { $script:AudioFormatBackup[$d.Id] = $b }
+            }
+            $r = [AudioMirrorNs.AudioFormatTool]::SetTo48k($d.Id)
+            if ($r) { $done += "$($d.Name): $r" } else { $failed += $d.Name }
+            [System.Windows.Forms.Application]::DoEvents()
+        }
+        Save-Config
+    } finally { Clear-Busy 'Audio formats updated.' }
+    Write-Log "Matched audio formats: $($done -join '; ')$(if ($failed.Count) { " | unchanged: $($failed -join ', ')" })"
+    if ($wasMirror -or $script:MirrorSig) { Update-AudioMirror -Force }
+    $text = "Set to 48 kHz:`n- $($done -join "`n- ")"
+    if ($failed.Count) { $text += "`n`nLeft unchanged (48 kHz not supported or the device refused):`n- $($failed -join "`n- ")" }
+    [void][System.Windows.Forms.MessageBox]::Show($text, "$($script:AppName) - Audio formats")
+}
+
+function Undo-AudioFormats {
+    if ($script:AudioFormatBackup.Count -eq 0) { [void][System.Windows.Forms.MessageBox]::Show('There are no saved audio formats to restore.', $script:AppName); return }
+    if (-not (Confirm-Action 'Undo format changes' "Put back the audio formats saved before 'Match all device formats' ($($script:AudioFormatBackup.Count) device(s))?")) { return }
+    $wasMirror = [bool]$script:MirrorSig
+    [AudioMirrorNs.AudioMirror]::Stop()
+    $ok = 0
+    foreach ($id in @($script:AudioFormatBackup.Keys)) {
+        if ([AudioMirrorNs.AudioFormatTool]::Restore($id, [string]$script:AudioFormatBackup[$id])) { $ok++; $script:AudioFormatBackup.Remove($id) }
+    }
+    Save-Config
+    Write-Log "Restored the saved audio format of $ok device(s)."
+    if ($wasMirror) { Update-AudioMirror -Force }
+    $msg = "Restored $ok device(s)."
+    if ($script:AudioFormatBackup.Count) { $msg += " $($script:AudioFormatBackup.Count) couldn't be restored (not connected?) and are kept for next time." }
+    [void][System.Windows.Forms.MessageBox]::Show($msg, $script:AppName)
+}
+
 Load-Config
 
 # ---------- Hardware & Secondary App Execution Engine ----------
@@ -4171,6 +4843,8 @@ function Set-AudioForProfile($ProfileObj) {
             Write-Log "Audio $kind switch error: $($_.Exception.Message)"
         }
     }
+    # The mirror follows the default output and the profile's mirror list
+    Update-AudioMirror
 }
 
 # ---------- Performance tweaks: power plans, USB selective suspend, mouse acceleration ----------
@@ -7347,6 +8021,11 @@ function Fill-ProfileAudio {
     $ui.PAudOut.Items.Clear(); $ui.PAudIn.Items.Clear()
     $ui.PAudOutIds = Initialize-AudioCombo $ui.PAudOut $outs '(Use main default)' $p.AudioOutputId $p.AudioOutputName
     $ui.PAudInIds  = Initialize-AudioCombo $ui.PAudIn $ins '(Use main default)' $p.AudioInputId $p.AudioInputName
+    if ($ui.MirProfList) {
+        Fill-MirrorList $ui.MirProfList @($p.MirrorTargets)
+        $ui.MirProfMode.SelectedIndex = switch ([string]$p.MirrorMode) { 'Off' { 1 } 'Custom' { 2 } default { 0 } }
+        $ui.MirProfList.Enabled = ($ui.MirProfMode.SelectedIndex -eq 2); $ui.MirProfDelay.Enabled = $ui.MirProfList.Enabled
+    }
 }
 
 function Fill-MainAudio {
@@ -7356,6 +8035,15 @@ function Fill-MainAudio {
     $ui.MAudOut.Items.Clear(); $ui.MAudIn.Items.Clear()
     $ui.MAudOutIds = Initialize-AudioCombo $ui.MAudOut $outs "(Don't change)" $script:DefaultAudio.OutputId $script:DefaultAudio.OutputName
     $ui.MAudInIds  = Initialize-AudioCombo $ui.MAudIn $ins "(Don't change)" $script:DefaultAudio.InputId $script:DefaultAudio.InputName
+    if ($ui.MirMainList) {
+        Fill-MirrorList $ui.MirMainList @($script:DefaultAudio.MirrorTargets)
+        $bufs = @(5, 10, 15, 25, 40)
+        $bi = [array]::IndexOf($bufs, [int]$script:AppSettings.MirrorBufferMs)
+        $ui.MirBuffer.SelectedIndex = if ($bi -ge 0) { $bi } else { 2 }
+        $ui.MirNote.Text = if (-not $script:AudioMirrorOk) { "Mirroring unavailable: $($script:AudioMirrorError)" }
+            elseif ($script:AudioFormatBackup.Count) { "$($script:AudioFormatBackup.Count) device format(s) changed by this app (Undo restores them)." }
+            else { 'Tip: matching every device to 48 kHz avoids resampling, which lowers delay and crackle risk.' }
+    }
     $lv = $ui.AudList
     $lv.BeginUpdate()
     $lv.Items.Clear()
@@ -8965,6 +9653,15 @@ $script:UiTipText = [ordered]@{
     MAudIn          = 'Default microphone when no profile sets its own.'
     BtnMAudRefresh  = 'Reloads the list of audio devices.'
     BtnMAudSave     = 'Saves the main default audio devices.'
+    MirMainList     = 'Tick output devices that should also play whatever the default output plays. Used when no profile sets its own mirror list. The default output itself is skipped automatically.'
+    MirMainDelay    = 'Extra delay for the selected mirror device, to line it up with another device (for example when one has its own processing delay).'
+    MirBuffer       = 'How much audio is queued for each mirror device. Lower = less delay but more risk of crackles on a busy PC. 15 ms suits most systems.'
+    BtnMirSave      = 'Saves the main mirror list and buffer, and starts or updates mirroring.'
+    BtnFmtMatch     = 'Sets every connected output and input to 48 kHz (24-bit where supported, otherwise 16-bit) so Windows never has to resample between them. The current formats are saved first.'
+    BtnFmtUndo      = 'Puts back the formats saved before Match all device formats.'
+    MirProfMode     = 'Use the main mirror list, turn mirroring off, or use this profile''s own list below while it is active.'
+    MirProfList     = 'Output devices that mirror the default output while this profile is active (when "Mirror to the devices ticked below" is chosen). Saved with Save audio.'
+    MirProfDelay    = 'Extra delay for the selected mirror device in this profile.'
     BtnMicGlobal    = 'Hotkeys and mode used when no profile has its own mic settings.'
     BtnMicEdit      = 'Sets push-to-talk / push-to-mute / toggle hotkeys and the inputs they control, just for this profile.'
     MicSuspend      = 'Turns every mic hotkey off and unmutes all the inputs they control, until you untick it.'
@@ -9227,7 +9924,18 @@ function Initialize-ManagerWindow {
     $ui.MicSummary = New-UiLabel '' 16 28 ($PW - 60) 20
     $ui.BtnMicEdit = New-UiButton 'Edit mic hotkeys...' 16 58 170 30 'Top,Left' $true
     $gbM.Controls.AddRange(@($ui.MicSummary, $ui.BtnMicEdit))
-    $cPau.Controls.AddRange(@($gbA, $gbM))
+    $gbP = New-Object System.Windows.Forms.GroupBox
+    $gbP.Text = 'Mirror output while this profile is active'; $gbP.Location = UiPt 10 312; $gbP.Size = UiSz ($PW - 20) 196; $gbP.Anchor = 'Top,Left,Right'
+    $ui.MirProfMode = New-Object System.Windows.Forms.ComboBox
+    $ui.MirProfMode.DropDownStyle = 'DropDownList'; $ui.MirProfMode.Location = UiPt 16 24; $ui.MirProfMode.Size = UiSz 320 24
+    foreach ($m in @('Use the main mirror list (Audio tab)', 'No mirroring', 'Mirror to the devices ticked below')) { [void]$ui.MirProfMode.Items.Add($m) }
+    $lpd = New-UiLabel 'Extra delay for selected (ms):' 350 27 190 20
+    $ui.MirProfDelay = New-Object System.Windows.Forms.NumericUpDown
+    $ui.MirProfDelay.Minimum = 0; $ui.MirProfDelay.Maximum = 500; $ui.MirProfDelay.Location = UiPt 540 24; $ui.MirProfDelay.Size = UiSz 80 24
+    $ui.MirProfList = New-UiListView 16 56 ($PW - 52) 126 @('Output device (tick to mirror)', 330, 'Extra delay (ms)', 110, 'Status', 230) $true
+    $ui.MirProfList.Anchor = 'Top,Left,Right'
+    $gbP.Controls.AddRange(@($ui.MirProfMode, $lpd, $ui.MirProfDelay, $ui.MirProfList))
+    $cPau.Controls.AddRange(@($gbA, $gbM, $gbP))
 
     # ----- Performance page -----
     $lp0 = New-UiLabel 'While this profile is active:' 10 10 400 20
@@ -9329,10 +10037,28 @@ function Initialize-ManagerWindow {
     $ui.BtnMAudRefresh = New-UiButton 'Refresh devices' 160 98 130 30
     $ui.BtnMAudSave = New-UiButton 'Save main defaults' ($W - 210) 98 160 30 'Top,Right' $true
     $gbMain.Controls.AddRange(@($lm1, $ui.MAudOut, $lm2, $ui.MAudIn, $ui.BtnMAudRefresh, $ui.BtnMAudSave))
-    $lm3 = New-UiLabel 'Connected audio devices and where they are used' 12 164 600 20
+    $gbMir = New-Object System.Windows.Forms.GroupBox
+    $gbMir.Text = 'Mirror output - these devices also play whatever the default output plays (when no profile sets its own list)'
+    $gbMir.Location = UiPt 12 160; $gbMir.Size = UiSz ($W - 24) 214; $gbMir.Anchor = 'Top,Left,Right'
+    $ui.MirMainList = New-UiListView 12 24 ($W - 290) 140 @('Output device (tick to mirror)', 420, 'Extra delay (ms)', 110, 'Status', 260) $true
+    $ui.MirMainList.Anchor = 'Top,Left,Right'
+    $lmd = New-UiLabel 'Extra delay for selected (ms):' ($W - 266) 26 200 20 'Top,Right'
+    $ui.MirMainDelay = New-Object System.Windows.Forms.NumericUpDown
+    $ui.MirMainDelay.Minimum = 0; $ui.MirMainDelay.Maximum = 500; $ui.MirMainDelay.Location = UiPt ($W - 266) 48; $ui.MirMainDelay.Size = UiSz 80 24; $ui.MirMainDelay.Anchor = 'Top,Right'
+    $lmb = New-UiLabel 'Mirror buffer:' ($W - 266) 80 200 20 'Top,Right'
+    $ui.MirBuffer = New-Object System.Windows.Forms.ComboBox
+    $ui.MirBuffer.DropDownStyle = 'DropDownList'; $ui.MirBuffer.Location = UiPt ($W - 266) 102; $ui.MirBuffer.Size = UiSz 220 24; $ui.MirBuffer.Anchor = 'Top,Right'
+    foreach ($b in @('5 ms (lowest delay)', '10 ms (low)', '15 ms (recommended)', '25 ms (safe)', '40 ms (safest)')) { [void]$ui.MirBuffer.Items.Add($b) }
+    $ui.BtnMirSave = New-UiButton 'Save mirroring' ($W - 266) 136 140 30 'Top,Right' $true
+    $ui.BtnFmtMatch = New-UiButton 'Match all device formats' 12 172 190 30
+    $ui.BtnFmtUndo = New-UiButton 'Undo format changes' 208 172 160 30
+    $ui.MirNote = New-UiLabel '' 380 176 ($W - 420) 20 'Top,Left,Right'
+    $ui.MirNote.ForeColor = $script:Theme.Muted
+    $gbMir.Controls.AddRange(@($ui.MirMainList, $lmd, $ui.MirMainDelay, $lmb, $ui.MirBuffer, $ui.BtnMirSave, $ui.BtnFmtMatch, $ui.BtnFmtUndo, $ui.MirNote))
+    $lm3 = New-UiLabel 'Connected audio devices and where they are used' 12 382 600 20
     $lm3.Font = $ui.FontBold
-    $ui.AudList = New-UiListView 12 188 ($W - 24) ($H - 200) @('Type', 80, 'Device', 380, 'Used by', 300, 'Mic hotkeys', 180)
-    $cAud.Controls.AddRange(@($gbMain, $lm3, $ui.AudList))
+    $ui.AudList = New-UiListView 12 404 ($W - 24) ($H - 416) @('Type', 80, 'Device', 380, 'Used by', 300, 'Mic hotkeys', 180)
+    $cAud.Controls.AddRange(@($gbMain, $gbMir, $lm3, $ui.AudList))
 
     # ================= Mic Hotkeys tab =================
     $ui.MicBig = New-UiLabel 'OFF' 12 10 300 64
@@ -9896,7 +10622,10 @@ function Register-ManagerEvents {
         $i = Get-ComboAudioChoice $script:UI.PAudIn $script:UI.PAudInIds
         $p.AudioOutputId = $o.Id; $p.AudioOutputName = $o.Name
         $p.AudioInputId = $i.Id; $p.AudioInputName = $i.Name
+        $p.MirrorMode = @('Main', 'Off', 'Custom')[[Math]::Max(0, $script:UI.MirProfMode.SelectedIndex)]
+        $p.MirrorTargets = @(Get-MirrorListTargets $script:UI.MirProfList)
         Save-Config
+        if ($script:ActiveProfileName -eq $p.Name) { Update-AudioMirror -Force }
         Rebuild-ContextMenu
         Write-Log "Updated audio devices for '$($p.Name)' (Output: '$($o.Name)', Input: '$($i.Name)')."
         if ($script:ActiveProfileName -eq $p.Name) { Set-AudioForProfile $p }
@@ -9942,6 +10671,39 @@ function Register-ManagerEvents {
 
     # ----- Audio tab -----
     $ui.BtnMAudRefresh.Add_Click({ Fill-MainAudio })
+    # ----- Audio mirroring -----
+    $ui.MirMainList.Add_SelectedIndexChanged({
+        $lv = $script:UI.MirMainList
+        if ($lv.SelectedItems.Count) { $d = 0; [void][int]::TryParse([string]$lv.SelectedItems[0].SubItems[1].Text, [ref]$d); $script:UI.MirMainDelay.Value = [Math]::Min(500, $d) }
+    })
+    $ui.MirMainDelay.Add_ValueChanged({
+        $lv = $script:UI.MirMainList
+        if ($lv.SelectedItems.Count) { $lv.SelectedItems[0].SubItems[1].Text = [string][int]$script:UI.MirMainDelay.Value }
+    })
+    $ui.BtnMirSave.Add_Click({
+        $script:DefaultAudio.MirrorTargets = @(Get-MirrorListTargets $script:UI.MirMainList)
+        $script:AppSettings.MirrorBufferMs = @(5, 10, 15, 25, 40)[[Math]::Max(0, $script:UI.MirBuffer.SelectedIndex)]
+        Save-Config
+        Write-Log "Main mirror list saved: $((@($script:DefaultAudio.MirrorTargets | ForEach-Object { $_.Name })) -join ', ') (buffer $($script:AppSettings.MirrorBufferMs) ms)."
+        Update-AudioMirror -Force
+        Fill-MainAudio
+        $script:UI.StatusText.Text = 'Mirroring saved.'
+    })
+    $ui.BtnFmtMatch.Add_Click({ try { Invoke-MatchAudioFormats } catch { Write-Log "Match formats failed: $($_.Exception.Message)" }; Fill-MainAudio })
+    $ui.BtnFmtUndo.Add_Click({ try { Undo-AudioFormats } catch { Write-Log "Undo formats failed: $($_.Exception.Message)" }; Fill-MainAudio })
+    $ui.MirProfMode.Add_SelectedIndexChanged({
+        $on = ($script:UI.MirProfMode.SelectedIndex -eq 2)
+        $script:UI.MirProfList.Enabled = $on; $script:UI.MirProfDelay.Enabled = $on
+    })
+    $ui.MirProfList.Add_SelectedIndexChanged({
+        $lv = $script:UI.MirProfList
+        if ($lv.SelectedItems.Count) { $d = 0; [void][int]::TryParse([string]$lv.SelectedItems[0].SubItems[1].Text, [ref]$d); $script:UI.MirProfDelay.Value = [Math]::Min(500, $d) }
+    })
+    $ui.MirProfDelay.Add_ValueChanged({
+        $lv = $script:UI.MirProfList
+        if ($lv.SelectedItems.Count) { $lv.SelectedItems[0].SubItems[1].Text = [string][int]$script:UI.MirProfDelay.Value }
+    })
+
     $ui.BtnMAudSave.Add_Click({
         $o = Get-ComboAudioChoice $script:UI.MAudOut $script:UI.MAudOutIds
         $i = Get-ComboAudioChoice $script:UI.MAudIn $script:UI.MAudInIds
@@ -10203,6 +10965,22 @@ $script:WasFirstRun = -not [bool]$script:AppSettings.FirstRunDone
 Invoke-FirstRun
 Rebuild-ContextMenu   # reflect any 'Launch at Startup' change made during first run
 
+# Audio mirroring: follow default-output changes, recover dropped devices, refresh the status columns
+$script:MirrorTimer = New-Object System.Windows.Forms.Timer
+$script:MirrorTimer.Interval = 3000
+$script:MirrorTimer.Add_Tick({
+    try {
+        Test-AudioMirrorHealth
+        $ui = $script:UI
+        if ($ui -and $ui.Ready -and $ui.Form.Visible) {
+            if ($ui.Tabs.SelectedTab.Name -eq 'Audio') { Update-MirrorListStatus $ui.MirMainList }
+            elseif ($ui.Tabs.SelectedTab.Name -eq 'Profiles') { Update-MirrorListStatus $ui.MirProfList }
+        }
+    } catch { Write-Log "Mirror check error: $($_.Exception.Message)" 'Debug' }
+})
+$script:MirrorTimer.Start()
+Update-AudioMirror
+
 # Keep the tray tooltip's Mic: LIVE / MUTED in step with the engine
 $script:LastMicOpen = $null
 $script:MicStateTimer = New-Object System.Windows.Forms.Timer
@@ -10354,6 +11132,7 @@ try {
     try { [PushToTalk]::Shutdown() } catch { }
     try { $script:Mutex.ReleaseMutex() } catch { }
     if ($script:ProcWatchOk) { try { [ProcWatch]::Stop() } catch { } }
+    if ($script:AudioMirrorOk) { try { [AudioMirrorNs.AudioMirror]::Stop() } catch { } }
     Clear-SessionMarker
     Write-Log 'Exited.'
 }
