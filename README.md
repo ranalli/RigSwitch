@@ -4,7 +4,27 @@
 
 A lightweight Windows system tray utility that automatically manages custom HID game controller profiles (such as VIRPIL, Simucube, or Heusinkveld setups), companion apps (such as **JoyToKey**, **SimHub**, or **VoiceAttack**), Windows default audio devices, and microphone hotkeys based on which trigger executables are running.
 
-**Current version: 8.7.0**
+**Current version: 8.7.1**
+
+## Quick Start
+
+### Option 1: Run directly from PowerShell
+```powershell
+Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1'' | iex"'
+```
+Accept the UAC prompt. Avoid launching this through `Win + R`, which is more likely to trigger antivirus warnings.
+
+### Option 2: Local script (antivirus-friendly)
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'RigSwitch'
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+$ps1 = Join-Path $dir 'RigSwitch.ps1'
+Invoke-RestMethod 'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1' -OutFile $ps1
+Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ps1`""
+```
+
+You can also download the `.ps1` manually and run it with the same `-File` command.
+
 
 ## Keyboard & mouse, and VR (8.7)
 
@@ -123,25 +143,6 @@ Nothing moved inside the pages, so every button and setting is where it was befo
 - **Persistent startup:** Registers an elevated Scheduled Task (`RigSwitch`) that starts the app at logon without a UAC prompt.
 - **Safety:** Enforces single-instance execution. On exit it returns to the idle state and unmutes any inputs it was controlling (see [How It Works](#how-it-works)).
 
-## Quick Start
-
-### Option 1: Run directly from PowerShell
-```powershell
-Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm ''https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1'' | iex"'
-```
-Accept the UAC prompt. Avoid launching this through `Win + R`, which is more likely to trigger antivirus warnings.
-
-### Option 2: Local script (antivirus-friendly)
-```powershell
-$dir = Join-Path $env:LOCALAPPDATA 'RigSwitch'
-New-Item -ItemType Directory -Path $dir -Force | Out-Null
-$ps1 = Join-Path $dir 'RigSwitch.ps1'
-Invoke-RestMethod 'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1' -OutFile $ps1
-Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ps1`""
-```
-
-You can also download the `.ps1` manually and run it with the same `-File` command.
-
 ### First run
 
 The first time the app starts, it:
@@ -249,8 +250,8 @@ Plays whatever your default output plays on other output devices at the same tim
 - **Status column:** shows each mirror's measured delay and any dropouts.
 - **Recovery:** if a device is unplugged or the default output changes, mirroring restarts on its own within a few seconds. A mirror device you saved still works if Windows gives it a new ID (for example "2- USB Audio Device").
 
-**Sleep and the display.** Mirroring never stops your monitor from turning off, because the display timeout only looks at your input. Open audio streams do stop the PC from *sleeping*, though, so **Pause mirroring after N seconds of silence** is on by default (30 s). It works like this:
-- After that long with no sound, every mirror stream is closed. The Status column shows *Paused (silent) - PC can sleep*.
+**Sleep and the display.** Mirroring never stops your monitor from turning off, because the display timeout only looks at your input. Open audio streams do stop the PC from *sleeping*, though, so **Pause mirroring after N seconds of silence while the PC is idle** is on by default (30 s). It works like this:
+- Once there has been no sound **and** no keyboard, mouse or controller input for that long, every mirror stream is closed. While you're using the PC, mirroring stays on even if nothing is playing. The Status column shows *Paused (silent) - PC can sleep*.
 - While paused, the app only reads the default output's level meter, the same thing the volume mixer bars show. That opens no stream and doesn't keep the PC awake.
 - When sound starts, mirroring reopens within about 0.1 s. Only that first moment is missing on the mirror devices; your main output is never affected.
 
