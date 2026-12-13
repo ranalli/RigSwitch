@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.8.3'
+$script:AppVersion  = '8.8.4'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -12246,8 +12246,8 @@ function Initialize-ManagerWindow {
     $title.Font = $ui.FontTitle; $title.ForeColor = [System.Drawing.Color]::White; $title.BackColor = [System.Drawing.Color]::Transparent
     $sub = New-UiLabel "Controllers, audio, mic and performance per game" 68 40 330 18
     $sub.ForeColor = $script:Theme.HeaderSub; $sub.BackColor = [System.Drawing.Color]::Transparent
-    $ui.ProfilePill = New-UiLabel 'IDLE' 462 20 220 28 'Top,Right'
-    $ui.MicPill = New-UiLabel 'MIC HOTKEYS OFF' 690 20 150 28 'Top,Right'
+    $ui.ProfilePill = New-UiLabel 'IDLE' 658 20 220 28 'Top,Right'
+    $ui.MicPill = New-UiLabel 'MIC HOTKEYS OFF' 886 20 150 28 'Top,Right'
     foreach ($pill in @($ui.ProfilePill, $ui.MicPill)) {
         $pill.TextAlign = 'MiddleCenter'; $pill.ForeColor = [System.Drawing.Color]::White; $pill.Font = $ui.FontBold
         $pill.BackColor = [System.Drawing.Color]::Transparent; $pill.Tag = $script:Theme.Muted
@@ -12255,9 +12255,9 @@ function Initialize-ManagerWindow {
         $pill.Add_Paint($script:PillPaint)
         $pill.Add_TextChanged({ param($s, $e) $s.Invalidate() })
     }
-    $ui.BtnPause = New-UiButton 'Pause poller' 892 19 112 30 'Top,Right'
-    $ui.BtnSettings = New-UiButton 'Settings' 1012 19 92 30 'Top,Right'
-    $ui.BtnTheme = New-UiButton '' 850 19 36 30 'Top,Right'
+    $ui.BtnPause = New-UiButton 'Pause poller' 1088 19 112 30 'Top,Right'
+    $ui.BtnSettings = New-UiButton 'Settings' 1208 19 92 30 'Top,Right'
+    $ui.BtnTheme = New-UiButton '' 1046 19 36 30 'Top,Right'
     $mdl = $false
     try { $mdl = @((New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }) -contains 'Segoe MDL2 Assets' } catch { }
     if ($mdl) { $ui.BtnTheme.Text = if ($script:IsDark) { [string][char]0xE706 } else { [string][char]0xE708 } }   # sun / moon
