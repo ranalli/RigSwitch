@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.7.3'
+$script:AppVersion  = '8.7.4'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
@@ -4723,10 +4723,10 @@ function Show-PttSettingsDialog {
     # Enable/disable controls: profile mode must be Custom; the delay doesn't apply to Toggle.
     $applyUiState = {
         $editable = if ($IsProfile) { $cboMode.SelectedIndex -eq 1 } else { $true }
-        foreach ($c in $editControls) { $c.Enabled = $editable }
+        foreach ($c in $editControls) { Set-UiEnabled $c $editable }
         $delayOn = $editable -and ($cboHkMode.SelectedIndex -ne 2)
         $lblDelay.Enabled = $delayOn
-        $numDelay.Enabled = $delayOn
+        Set-UiEnabled $numDelay $delayOn
     }
     & $applyUiState
     $cboHkMode.Add_SelectedIndexChanged({ & $applyUiState })
@@ -6425,7 +6425,7 @@ function Fill-KbmPage {
             $ui.KbmSpeed.Value = [Math]::Max(1, [Math]::Min(20, $s.PointerSpeed))
             $ui.KbmAccel.Checked = $s.Accel
             if ($s.ScrollLines -lt 0) { $ui.KbmScrollPage.Checked = $true; $ui.KbmScroll.Value = 3 } else { $ui.KbmScrollPage.Checked = $false; $ui.KbmScroll.Value = [Math]::Max(1, [Math]::Min(100, $s.ScrollLines)) }
-            $ui.KbmScroll.Enabled = -not $ui.KbmScrollPage.Checked
+            Set-UiEnabled $ui.KbmScroll (-not $ui.KbmScrollPage.Checked)
             $ui.KbmDelay.Value = [Math]::Max(0, [Math]::Min(3, $s.KeyDelay))
             $ui.KbmRate.Value = [Math]::Max(0, [Math]::Min(31, $s.KeyRate))
             $ui.KbmAccess.Checked = -not $s.AccessOn
@@ -8959,6 +8959,59 @@ function Repair-DarkContrast($Root) {
     }
 }
 
+# ---------- Readable "disabled" inputs in dark mode ----------
+# Windows ignores app colours on disabled list views, text, number and drop-down boxes and paints them light grey,
+# which leaves light text on a light box in dark mode. In dark mode these stay enabled but locked instead:
+# dimmed text, and clicks, typing and scrolling are ignored.
+$script:SoftLocks = @{}
+function Test-SoftLocked($Control) { return [bool]$script:SoftLocks[$Control.GetHashCode()] }
+
+function Set-UiEnabled($Control, [bool]$On) {
+    if (-not $Control) { return }
+    $lockable = ($Control -is [System.Windows.Forms.ListView] -or $Control -is [System.Windows.Forms.TextBoxBase] -or
+                 $Control -is [System.Windows.Forms.UpDownBase] -or $Control -is [System.Windows.Forms.ComboBox])
+    if (-not $script:IsDark -or -not $lockable) {
+        if ($script:SoftLocks.ContainsKey($Control.GetHashCode())) { Set-SoftLock $Control $false }
+        $Control.Enabled = $On
+        return
+    }
+    $Control.Enabled = $true
+    Set-SoftLock $Control (-not $On)
+}
+
+function Set-SoftLock($Control, [bool]$Locked) {
+    $key = $Control.GetHashCode()
+    if ($Control.AccessibleName -ne 'softlock') {
+        if ($true) {
+            $Control.AccessibleName = 'softlock'
+            if ($Control -is [System.Windows.Forms.ListView]) {
+                $Control.Add_ItemCheck({ param($s, $e) if (Test-SoftLocked $s) { $e.NewValue = $e.CurrentValue } })
+            } elseif ($Control -is [System.Windows.Forms.ComboBox]) {
+                $Control.Add_DropDown({ param($s, $e) if (Test-SoftLocked $s) { $script:SoftCombo = $s; [void]$s.BeginInvoke([Action]{ try { $script:SoftCombo.DroppedDown = $false } catch { } }) } })
+                $Control.Add_KeyDown({ param($s, $e) if (Test-SoftLocked $s) { $e.SuppressKeyPress = $true; $e.Handled = $true } })
+                $Control.Add_MouseWheel({ param($s, $e) if (Test-SoftLocked $s) { try { $e.Handled = $true } catch { } } })
+            } elseif ($Control -is [System.Windows.Forms.UpDownBase]) {
+                $Control.Add_MouseWheel({ param($s, $e) if (Test-SoftLocked $s) { try { $e.Handled = $true } catch { } } })
+            }
+        }
+    }
+    $was = Test-SoftLocked $Control
+    if ($Locked -eq $was) { return }
+    $script:SoftLocks[$key] = $Locked
+    $Control.ForeColor = if ($Locked) { [System.Drawing.Color]::FromArgb(110, 116, 110) } else { $script:Theme.Text }
+    if ($Control -is [System.Windows.Forms.TextBoxBase]) {
+        if ($Locked) { $script:SoftLocks["ro$key"] = $Control.ReadOnly; $Control.ReadOnly = $true }
+        else { $Control.ReadOnly = [bool]$script:SoftLocks["ro$key"] }
+        $Control.BackColor = $script:Theme.Surface
+    } elseif ($Control -is [System.Windows.Forms.NumericUpDown]) {
+        if ($Locked) { $script:SoftLocks["inc$key"] = $Control.Increment; $Control.Increment = 0; $Control.ReadOnly = $true }
+        else { if ($script:SoftLocks.ContainsKey("inc$key")) { $Control.Increment = $script:SoftLocks["inc$key"] }; $Control.ReadOnly = $false }
+        $Control.BackColor = $script:Theme.Surface
+    } elseif ($Control -is [System.Windows.Forms.ListView]) {
+        foreach ($it in $Control.Items) { if ($it.UseItemStyleForSubItems) { $it.ForeColor = $Control.ForeColor } else { $it.SubItems[0].ForeColor = $Control.ForeColor } }
+    }
+}
+
 # Header status pills are painted as rounded badges; the colour lives in Tag
 function Set-Pill($Pill, [System.Drawing.Color]$Color) {
     if (-not ($Pill.Tag -is [System.Drawing.Color]) -or $Pill.Tag -ne $Color) { $Pill.Tag = $Color; $Pill.Invalidate() }
@@ -9270,6 +9323,7 @@ function Load-ProfileEditor {
     $ui.EditorProfile = $p
     $has = [bool]$p
     $ui.ProfileTabs.Enabled = $has
+    $ui.ProfileTabs.Visible = $has   # hidden rather than greyed out (disabled lists can't be themed)
     foreach ($b in @($ui.BtnDup, $ui.BtnRename, $ui.BtnDelete, $ui.BtnUp, $ui.BtnDown, $ui.ProfileManual)) { $b.Enabled = $has }
     if (-not $has) {
         $ui.ProfileTitle.Text = 'No profiles yet - click New to create one'
@@ -9697,7 +9751,8 @@ function Fill-ProfileAudio {
     if ($ui.MirProfList) {
         Fill-MirrorList $ui.MirProfList @($p.MirrorTargets)
         $ui.MirProfMode.SelectedIndex = switch ([string]$p.MirrorMode) { 'Off' { 1 } 'Custom' { 2 } default { 0 } }
-        $ui.MirProfList.Enabled = ($ui.MirProfMode.SelectedIndex -eq 2); $ui.MirProfDelay.Enabled = $ui.MirProfList.Enabled
+        $on = ($ui.MirProfMode.SelectedIndex -eq 2)
+        Set-UiEnabled $ui.MirProfList $on; Set-UiEnabled $ui.MirProfDelay $on
     }
 }
 
@@ -9716,7 +9771,7 @@ function Fill-MainAudio {
         $ps = [int]$script:AppSettings.MirrorPauseSec
         $ui.MirPauseChk.Checked = ($ps -gt 0)
         $ui.MirPauseSec.Value = [Math]::Max(5, [Math]::Min(3600, $(if ($ps -gt 0) { $ps } else { 30 })))
-        $ui.MirPauseSec.Enabled = $ui.MirPauseChk.Checked
+        Set-UiEnabled $ui.MirPauseSec $ui.MirPauseChk.Checked
         $ui.MirNote.Text = if (-not $script:AudioMirrorOk) { "Mirroring unavailable: $($script:AudioMirrorError)" }
             elseif ($script:AudioFormatBackup.Count) { $bk = @($script:AudioFormatBackup.Keys); $no = @($bk | Where-Object { Test-IsRenderId $_ }).Count; "Formats changed by this app: $no output(s), $($bk.Count - $no) input(s). Undo restores them." }
             else { 'Tip: matching every device to 48 kHz avoids resampling, which lowers delay and crackle risk.' }
@@ -10382,7 +10437,7 @@ function Update-JoyIdButtons {
     $hasEntry = ($r -and $r.Slot -gt 0 -and $r.VidPid)
     $canMove = ($hasEntry -or ($r -and @($r.Devices).Count -gt 0))
     $ui.BtnIdMove.Enabled = [bool]$canMove
-    $ui.IdMoveTo.Enabled = [bool]$canMove
+    Set-UiEnabled $ui.IdMoveTo ([bool]$canMove)
     $ui.BtnIdClear.Enabled = [bool]$hasEntry
     $ui.BtnIdReset.Enabled = [bool]($r -and $r.VidPid)
     $ui.BtnIdDiag.Enabled = [bool]($r -and $r.VidPid)
@@ -11042,8 +11097,8 @@ function Set-JoySelection {
     $ui.BtnJoyActivate.Visible = $false
     if ($ui.JoyAll.Checked) {
         # Every controller of the chosen profile, in the profile's order
-        $ui.JoyCombo.Enabled = $false
-        $ui.JoyProfile.Enabled = $true
+        Set-UiEnabled $ui.JoyCombo $false
+        Set-UiEnabled $ui.JoyProfile $true
         $prof = Get-JoyTargetProfile
         $devs = @([JoyMonitor]::GetDevices())
         $keys = @(); $missing = @()
@@ -11074,8 +11129,8 @@ function Set-JoySelection {
         $ui.BtnJoyRumble.Enabled = $false
         $ui.BtnJoyReset.Enabled = ($keys.Count -gt 0)
     } else {
-        $ui.JoyCombo.Enabled = $true
-        $ui.JoyProfile.Enabled = $false
+        Set-UiEnabled $ui.JoyCombo $true
+        Set-UiEnabled $ui.JoyProfile $false
         $ui.JoyView.DeviceKeys = $null
         $ui.JoyView.Note = $null
         $i = $ui.JoyCombo.SelectedIndex
@@ -12413,7 +12468,7 @@ function Register-ManagerEvents {
 
     # ----- Keyboard & Mouse tab -----
     foreach ($tb in @($ui.KbmSpeed, $ui.KbmDelay, $ui.KbmRate)) { $tb.Add_ValueChanged({ Update-KbmLabels }) }
-    $ui.KbmScrollPage.Add_CheckedChanged({ $script:UI.KbmScroll.Enabled = -not $script:UI.KbmScrollPage.Checked })
+    $ui.KbmScrollPage.Add_CheckedChanged({ Set-UiEnabled $script:UI.KbmScroll (-not $script:UI.KbmScrollPage.Checked) })
     $ui.BtnKbmApply.Add_Click({ try { Save-KbmSettings } catch { Write-Log "Keyboard/mouse settings error: $($_.Exception.Message)" } })
     $ui.BtnKbmReload.Add_Click({ Fill-KbmPage })
     $ui.BtnKbmRescan.Add_Click({ Fill-KbmPage })
@@ -12666,13 +12721,13 @@ function Register-ManagerEvents {
         Fill-MainAudio
         $script:UI.StatusText.Text = 'Mirroring saved.'
     })
-    $ui.MirPauseChk.Add_CheckedChanged({ $script:UI.MirPauseSec.Enabled = $script:UI.MirPauseChk.Checked })
+    $ui.MirPauseChk.Add_CheckedChanged({ Set-UiEnabled $script:UI.MirPauseSec $script:UI.MirPauseChk.Checked })
     $ui.BtnFmtMatch.Add_Click({ try { Invoke-MatchAudioFormats -Kind 'Output' } catch { Write-Log "Match output formats failed: $($_.Exception.Message)" }; Fill-MainAudio })
     $ui.BtnFmtMatchIn.Add_Click({ try { Invoke-MatchAudioFormats -Kind 'Input' } catch { Write-Log "Match input formats failed: $($_.Exception.Message)" }; Fill-MainAudio })
     $ui.BtnFmtUndo.Add_Click({ try { Undo-AudioFormats } catch { Write-Log "Undo formats failed: $($_.Exception.Message)" }; Fill-MainAudio })
     $ui.MirProfMode.Add_SelectedIndexChanged({
         $on = ($script:UI.MirProfMode.SelectedIndex -eq 2)
-        $script:UI.MirProfList.Enabled = $on; $script:UI.MirProfDelay.Enabled = $on
+        Set-UiEnabled $script:UI.MirProfList $on; Set-UiEnabled $script:UI.MirProfDelay $on
     })
     $ui.MirProfList.Add_SelectedIndexChanged({
         $lv = $script:UI.MirProfList
