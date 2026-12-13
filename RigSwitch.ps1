@@ -36,11 +36,11 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.7.2'
+$script:AppVersion  = '8.7.3'
 $script:AppName     = 'RigSwitch'
 # Published copy of this script, used by Check for Updates (and as the install source when run via irm | iex).
 $script:RepoScriptUrls = @(
-    'https://raw.githubusercontent.com/ranalli/Hardware-Profile-Switcher/refs/heads/main/RigSwitch.ps1'
+    'https://raw.githubusercontent.com/ranalli/RigSwitch/refs/heads/main/RigSwitch.ps1'
 )
 $script:RepoScriptUrl = $script:RepoScriptUrls[0]
 $script:AppDir      = Join-Path $env:LOCALAPPDATA 'RigSwitch'
