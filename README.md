@@ -2,9 +2,9 @@
 
 <img src="RigSwitch.png" width="96" alt="RigSwitch icon">
 
-A lightweight Windows system tray utility that automatically manages custom HID game controller profiles (such as VIRPIL, Simucube, or Heusinkveld setups), companion apps (such as **JoyToKey**, **SimHub**, or **VoiceAttack**), Windows default audio devices, and microphone hotkeys based on which trigger executables are running.
+A lightweight Windows system tray utility that switches your rig to match the game you're running: game controllers (VIRPIL, Simucube, Heusinkveld, Xbox, PlayStation and more), companion apps (such as **JoyToKey**, **SimHub** or **VoiceAttack**), default audio devices and audio mirroring, microphone hotkeys, keyboard and mouse settings, VR and performance tweaks. It's all one open PowerShell script.
 
-**Current version: 8.7.1**
+**Current version: 8.7.2**
 
 ## Quick Start
 
@@ -25,101 +25,26 @@ Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Wind
 
 You can also download the `.ps1` manually and run it with the same `-File` command.
 
+### First run
 
-## Keyboard & mouse, and VR (8.7)
+The first time the app starts, it:
 
-Two new pages in the sidebar under **Set up**.
+1. Saves a copy of itself to `%LOCALAPPDATA%\RigSwitch\RigSwitch.ps1`. If it was started with `irm | iex`, it saves the code it is running, or downloads it from GitHub if that is not available. If the copy can't be saved (for example, when offline), setup is tried again on the next launch.
+2. Creates a **RigSwitch** shortcut on your Desktop. The shortcut starts the local copy. Expect a UAC prompt when you open it, because the app needs Administrator rights.
+3. Shows a **Welcome** window with these options, then a **Continue** button:
 
-**Keyboard & Mouse**
-- **Windows settings, applied with Apply:** pointer speed (1-20), mouse acceleration (Enhance pointer precision), scroll lines (or one screen at a time), key repeat delay and rate, and the Sticky/Filter/Toggle Keys shortcut pop-ups.
-- **Device list:** every connected keyboard and mouse with its connection, VID/PID and vendor software status. Wootility and Logitech G HUB are detected, as well as Razer Synapse, SteelSeries GG and Corsair iCUE, with buttons to open Wootility and G HUB.
-- **Vendor profiles:** Wooting and Logitech keep per-game profiles in their own software and on the device; RigSwitch doesn't change those. To have the software open with a game, add it as a companion app.
+   | Option | Default |
+   |---|---|
+   | **Launch at Startup** | On |
+   | **Check for updates at startup** | On |
+   | **Install updates automatically** | Off (available only when update checks are on) |
 
-**Per-profile keyboard and mouse settings:** each profile's page is now called **Performance & input** and has a **Keyboard and mouse** section. While the profile is active it can set:
-- **Pointer speed, scroll lines, key repeat delay and rate**
-- **Block the Windows keys** (left and right Win; Win+L still works)
-- **Turn off the Sticky/Filter/Toggle Keys shortcuts**
+   You can change all three later in **Settings**.
+4. Offers to create your first profile if none exist.
 
-Everything is put back when the profile ends, or at the next start after a crash.
+Users upgrading from v5 will see the first-run steps once.
 
-**VR**
-- **Status:** whether SteamVR is installed (found in any Steam library) and running, and whether the headset, controller dongles and headset speakers and mic are detected. A list of the Valve devices Windows sees is shown too.
-- **Start SteamVR** and **Restart SteamVR:** restart closes every SteamVR process first. It's the usual fix when tracking or the headset gets stuck.
-- **Create a VR profile:** a profile that turns on while SteamVR runs, switches to the headset's speakers and mic, and keeps USB ports awake.
-- **Stability tweaks:** **Keep VR headset USB devices powered** (also on the Tweaks tab, category VR) and **USB selective suspend off**. Both are reversible.
-- **Controller battery, tracking and base stations** stay in SteamVR itself.
-
-## Xbox pads, Bluetooth pairings and Steam Input on the Joystick IDs page (8.6)
-
-- **XInput:** Xbox-style controllers are read by most games through XInput, not DirectInput. When DirectInput can't see one but an XInput controller is connected, the row shows **OK - games see it through XInput (slot N)** instead of a red error. It's only flagged as not seen when no XInput controller is connected at all.
-- **Idle Bluetooth pairings:** when a controller is plugged in by USB, its Bluetooth pairing (a different PID, e.g. Elite Series 2 0B22 vs 0B00 on USB) shows as **Bluetooth pairing - idle while connected by USB** and isn't counted as a problem.
-- **Steam Input:** the Joystick IDs summary (when console-style pads are connected) and the Controller Test header show a Steam Input status line:
-  - whether Steam is running;
-  - whether Steam's **virtual pad** exists right now. Steam creates it while Steam Input is feeding a game, and that game then sees the virtual pad instead of the real one;
-  - which controller types have Steam Input turned on in Steam's settings.
-
-  This can't prove that Steam is using one particular pad, because Steam doesn't hide the real controller from Windows, but the virtual pad is the clearest sign.
-- **Steam's virtual pad (28DE:11FF):** listed as such and never offered in profile controller lists. Disabling it would break Steam Input.
-
-## Hiding devices from profile lists (8.5.1)
-
-Some entries are never worth picking for a profile, for example Bluetooth plumbing such as "Bluetooth LE Device" or "Bluetooth LE Service". You can hide them:
-- **Devices tab:** select one or more devices and click **Hide from profiles** (or right-click > **Hide from profile lists**). Hidden devices stay on the Devices tab, greyed out and marked *hidden* in the Type column. Select them and click **Unhide** to bring them back.
-- **Profile Controllers page:** right-click an unticked device > **Hide from profile lists**. Right-click > **Unhide all hidden devices (N)** brings every hidden device back.
-- **What hiding does:** a hidden device no longer appears in any profile's controller list or controller picker. A device that a profile already uses stays visible in that profile, so you can untick it first.
-- **Copy instance ID:** this button moved to the Devices tab's right-click menu to make room.
-
-## Console and Bluetooth controllers (8.5)
-
-**Detection (Devices tab and profile controller lists):**
-- **Bluetooth:** Xbox, PlayStation (DualShock 4, DualSense, DualSense Edge), Switch Pro, 8BitDo and other controllers connected over Bluetooth are recognised. Their VID/PID is now read from Bluetooth device IDs, so naming, extra interfaces, Joystick IDs and ghost clean-up work for them.
-- **Wired and Xbox Wireless Adapter:** Xbox controllers on Microsoft's own drivers (XInput, not HID) are listed as game controllers. A profile can switch them on and off like any other controller.
-- **Names:** common controllers get their model name instead of "Wireless Controller" or "HID-compliant game controller".
-- **Connection:** the **Type** column shows how each controller is connected: USB, Bluetooth, Bluetooth LE, or USB/Wireless (XInput).
-
-**Controller Test:**
-- **Names:** PlayStation and Switch Pro buttons are labelled the console way (Cross, Circle, Square, Triangle, L1/R1, L2/R2, Create/Share, Options, PS, Touchpad, Mute; B/A/Y/X, ZL/ZR, Plus/Minus, Home, Capture).
-- **Connection and battery:** the device line shows the connection type, and for Xbox (XInput) controllers whether they're wired or the battery level.
-- **Xbox over Bluetooth:** these pads appear twice, once through XInput and once as a "(HID view)" entry, so the two can be told apart.
-
-**New tweaks (Tweaks tab, category Controllers):**
-- **Xbox button does not open Game Bar:** frees the guide button for games and Steam. Win+G still opens Game Bar.
-- **Keep Bluetooth and Xbox wireless adapters powered:** turns off Windows power saving on Bluetooth radios and Xbox Wireless Adapters, a common fix for wireless controllers that drop out or need re-pairing after idle or sleep. Revert restores each adapter's previous setting.
-
-## Extra interfaces per profile (8.4)
-
-Many controllers expose more than one HID interface under the same VID/PID, such as a dash's lights channel or a stick's vendor channel. The Devices tab lists these as indented **extra interface** rows. By default, a profile only switches the controllers you ticked, so their extra interfaces stay enabled even when the controller is off.
-
-On a profile's **Controllers** page, tick **Include their extra interfaces** (off by default) and click **Save controllers**:
-- **What it does:** each ticked controller's extra interfaces are turned off whenever the profile isn't active and on when it is. The note beside the option shows how many extra devices that covers.
-- **Devices tab:** the **Used by profiles** column shows those interfaces as *Profile (extra)*.
-- **Turning it off again:** the interfaces are switched back on and left to Windows.
-
-Interfaces are matched by VID/PID, the same way the Devices tab groups them. Two identical devices with the same VID/PID would share their extra interfaces.
-
-If a controller disappears from games when its extra interface is switched on (the Apex dash problem), keep **Settings > Fix joysticks hidden by a second interface on activation** ticked. It re-registers the joystick after the profile turns on.
-
-## Taskbar icon (8.3.2)
-
-RigSwitch now has its own taskbar identity, so its window shows the RigSwitch icon and name instead of PowerShell's, and isn't grouped with other PowerShell windows. Right-click the taskbar button and choose **Pin to taskbar** to get a RigSwitch button that starts the installed copy.
-
-## Dark mode (8.2)
-
-- **Turning it on:** click the moon/sun button in the header to switch between light and dark. In **Settings > Theme** you can also choose **Match Windows**, which follows your Windows app colour setting at startup. The default is Light.
-- **When it applies:** switching redraws the manager window straight away, on the same page and at the same size and position.
-- **What turns dark:** the title bar, header, sidebar, pages, lists (including column headers), text boxes, dropdowns, scrollbars, the Controller Test view and every RigSwitch dialog.
-- **What stays light:** standard Windows message boxes, tooltips and the tray menu.
-- **Profile editor:** its page row (Controllers, Triggers & Apps, Audio & Mic, Performance) is now a segmented bar that matches either theme.
-
-## New look in 8.1
-
-The manager window has been redesigned around the RigSwitch icon colours (kelly green into black since 8.3):
-- **Header:** a kelly-green-to-black gradient with the app icon, and rounded status badges (active profile, mic state).
-- **Sidebar:** a left sidebar replaces the row of tabs. Pages are grouped into **Overview**, **Set up**, **Troubleshoot** and **System**, each with an icon, and hovering an item explains the page.
-- **Buttons:** flat buttons; main actions are green, the rest white with a light border.
-- **Pages:** white pages with thin borders, also in every dialog.
-
-Nothing moved inside the pages, so every button and setting is where it was before.
+If you later launch a same-or-newer version from somewhere else (for example `Downloads`), the installed copy in `%LOCALAPPDATA%\RigSwitch` is refreshed automatically.
 
 ## Features
 
@@ -143,26 +68,102 @@ Nothing moved inside the pages, so every button and setting is where it was befo
 - **Persistent startup:** Registers an elevated Scheduled Task (`RigSwitch`) that starts the app at logon without a UAC prompt.
 - **Safety:** Enforces single-instance execution. On exit it returns to the idle state and unmutes any inputs it was controlling (see [How It Works](#how-it-works)).
 
-### First run
+## What's new
 
-The first time the app starts, it:
+### Keyboard & mouse, and VR (8.7)
 
-1. Saves a copy of itself to `%LOCALAPPDATA%\RigSwitch\RigSwitch.ps1`. If it was started with `irm | iex`, it saves the code it is running, or downloads it from GitHub if that is not available. If the copy can't be saved (for example, when offline), setup is tried again on the next launch.
-2. Creates a **RigSwitch** shortcut on your Desktop. The shortcut starts the local copy. Expect a UAC prompt when you open it, because the app needs Administrator rights.
-3. Shows a **Welcome** window with these options, then a **Continue** button:
+Two new pages in the sidebar under **Set up**.
 
-   | Option | Default |
-   |---|---|
-   | **Launch at Startup** | On |
-   | **Check for updates at startup** | On |
-   | **Install updates automatically** | Off (available only when update checks are on) |
+**Keyboard & Mouse**
+- **Windows settings, applied with Apply:** pointer speed (1-20), mouse acceleration (Enhance pointer precision), scroll lines (or one screen at a time), key repeat delay and rate, and the Sticky/Filter/Toggle Keys shortcut pop-ups.
+- **Keyboard and mouse software:** Wootility, Logitech G HUB, Razer Synapse, SteelSeries GG and Corsair iCUE, each shown as running, installed or not found. Select one and click **Open selected**, or double-click it. The keyboards and mice themselves are listed on the Devices tab (tick **Show all USB HID devices**).
+- **Vendor profiles:** Wooting and Logitech keep per-game profiles in their own software and on the device; RigSwitch doesn't change those. To have the software open with a game, add it as a companion app.
 
-   You can change all three later in **Settings**.
-4. Offers to create your first profile if none exist.
+**Per-profile keyboard and mouse settings:** each profile's page is now called **Performance & input** and has a **Keyboard and mouse** section. While the profile is active it can set:
+- **Pointer speed, scroll lines, key repeat delay and rate**
+- **Block the Windows keys** (left and right Win; Win+L still works)
+- **Turn off the Sticky/Filter/Toggle Keys shortcuts**
 
-Users upgrading from v5 will see the first-run steps once.
+Everything is put back when the profile ends, or at the next start after a crash.
 
-If you later launch a same-or-newer version from somewhere else (for example `Downloads`), the installed copy in `%LOCALAPPDATA%\RigSwitch` is refreshed automatically.
+**VR**
+- **Status:** whether SteamVR is installed (found in any Steam library) and running, and whether the headset, controller dongles and headset speakers and mic are detected. A list of the Valve devices Windows sees is shown too.
+- **Start SteamVR** and **Restart SteamVR:** restart closes every SteamVR process first. It's the usual fix when tracking or the headset gets stuck.
+- **Create a VR profile:** a profile that turns on while SteamVR runs, switches to the headset's speakers and mic, and keeps USB ports awake.
+- **Stability tweaks:** **Keep VR headset USB devices powered** (also on the Tweaks tab, category VR) and **USB selective suspend off**. Both are reversible.
+- **Controller battery, tracking and base stations** stay in SteamVR itself.
+
+### Xbox pads, Bluetooth pairings and Steam Input on the Joystick IDs page (8.6)
+
+- **XInput:** Xbox-style controllers are read by most games through XInput, not DirectInput. When DirectInput can't see one but an XInput controller is connected, the row shows **OK - games see it through XInput (slot N)** instead of a red error. It's only flagged as not seen when no XInput controller is connected at all.
+- **Idle Bluetooth pairings:** when a controller is plugged in by USB, its Bluetooth pairing (a different PID, e.g. Elite Series 2 0B22 vs 0B00 on USB) shows as **Bluetooth pairing - idle while connected by USB** and isn't counted as a problem.
+- **Steam Input:** the Joystick IDs summary (when console-style pads are connected) and the Controller Test header show a Steam Input status line:
+  - whether Steam is running;
+  - whether Steam's **virtual pad** exists right now. Steam creates it while Steam Input is feeding a game, and that game then sees the virtual pad instead of the real one;
+  - which controller types have Steam Input turned on in Steam's settings.
+
+  This can't prove that Steam is using one particular pad, because Steam doesn't hide the real controller from Windows, but the virtual pad is the clearest sign.
+- **Steam's virtual pad (28DE:11FF):** listed as such and never offered in profile controller lists. Disabling it would break Steam Input.
+
+### Hiding devices from profile lists (8.5.1)
+
+Some entries are never worth picking for a profile, for example Bluetooth plumbing such as "Bluetooth LE Device" or "Bluetooth LE Service". You can hide them:
+- **Devices tab:** select one or more devices and click **Hide from profiles** (or right-click > **Hide from profile lists**). Hidden devices stay on the Devices tab, greyed out and marked *hidden* in the Type column. Select them and click **Unhide** to bring them back.
+- **Profile Controllers page:** right-click an unticked device > **Hide from profile lists**. Right-click > **Unhide all hidden devices (N)** brings every hidden device back.
+- **What hiding does:** a hidden device no longer appears in any profile's controller list or controller picker. A device that a profile already uses stays visible in that profile, so you can untick it first.
+- **Copy instance ID:** this button moved to the Devices tab's right-click menu to make room.
+
+### Console and Bluetooth controllers (8.5)
+
+**Detection (Devices tab and profile controller lists):**
+- **Bluetooth:** Xbox, PlayStation (DualShock 4, DualSense, DualSense Edge), Switch Pro, 8BitDo and other controllers connected over Bluetooth are recognised. Their VID/PID is now read from Bluetooth device IDs, so naming, extra interfaces, Joystick IDs and ghost clean-up work for them.
+- **Wired and Xbox Wireless Adapter:** Xbox controllers on Microsoft's own drivers (XInput, not HID) are listed as game controllers. A profile can switch them on and off like any other controller.
+- **Names:** common controllers get their model name instead of "Wireless Controller" or "HID-compliant game controller".
+- **Connection:** the **Type** column shows how each controller is connected: USB, Bluetooth, Bluetooth LE, or USB/Wireless (XInput).
+
+**Controller Test:**
+- **Names:** PlayStation and Switch Pro buttons are labelled the console way (Cross, Circle, Square, Triangle, L1/R1, L2/R2, Create/Share, Options, PS, Touchpad, Mute; B/A/Y/X, ZL/ZR, Plus/Minus, Home, Capture).
+- **Connection and battery:** the device line shows the connection type, and for Xbox (XInput) controllers whether they're wired or the battery level.
+- **Xbox over Bluetooth:** these pads appear twice, once through XInput and once as a "(HID view)" entry, so the two can be told apart.
+
+**New tweaks (Tweaks tab, category Controllers):**
+- **Xbox button does not open Game Bar:** frees the guide button for games and Steam. Win+G still opens Game Bar.
+- **Keep Bluetooth and Xbox wireless adapters powered:** turns off Windows power saving on Bluetooth radios and Xbox Wireless Adapters, a common fix for wireless controllers that drop out or need re-pairing after idle or sleep. Revert restores each adapter's previous setting.
+
+### Extra interfaces per profile (8.4)
+
+Many controllers expose more than one HID interface under the same VID/PID, such as a dash's lights channel or a stick's vendor channel. The Devices tab lists these as indented **extra interface** rows. By default, a profile only switches the controllers you ticked, so their extra interfaces stay enabled even when the controller is off.
+
+On a profile's **Controllers** page, tick **Include their extra interfaces** (off by default) and click **Save controllers**:
+- **What it does:** each ticked controller's extra interfaces are turned off whenever the profile isn't active and on when it is. The note beside the option shows how many extra devices that covers.
+- **Devices tab:** the **Used by profiles** column shows those interfaces as *Profile (extra)*.
+- **Turning it off again:** the interfaces are switched back on and left to Windows.
+
+Interfaces are matched by VID/PID, the same way the Devices tab groups them. Two identical devices with the same VID/PID would share their extra interfaces.
+
+If a controller disappears from games when its extra interface is switched on (the Apex dash problem), keep **Settings > Fix joysticks hidden by a second interface on activation** ticked. It re-registers the joystick after the profile turns on.
+
+### Taskbar icon (8.3.2)
+
+RigSwitch now has its own taskbar identity, so its window shows the RigSwitch icon and name instead of PowerShell's, and isn't grouped with other PowerShell windows. Right-click the taskbar button and choose **Pin to taskbar** to get a RigSwitch button that starts the installed copy.
+
+### Dark mode (8.2)
+
+- **Turning it on:** click the moon/sun button in the header to switch between light and dark. In **Settings > Theme** you can also choose **Match Windows**, which follows your Windows app colour setting at startup. The default is Light.
+- **When it applies:** switching redraws the manager window straight away, on the same page and at the same size and position.
+- **What turns dark:** the title bar, header, sidebar, pages, lists (including column headers), text boxes, dropdowns, scrollbars, the Controller Test view and every RigSwitch dialog.
+- **What stays light:** standard Windows message boxes, tooltips and the tray menu.
+- **Profile editor:** its page row (Controllers, Triggers & Apps, Audio & Mic, Performance) is now a segmented bar that matches either theme.
+
+### New look in 8.1
+
+The manager window has been redesigned around the RigSwitch icon colours (kelly green into black since 8.3):
+- **Header:** a kelly-green-to-black gradient with the app icon, and rounded status badges (active profile, mic state).
+- **Sidebar:** a left sidebar replaces the row of tabs. Pages are grouped into **Overview**, **Set up**, **Troubleshoot** and **System**, each with an icon, and hovering an item explains the page.
+- **Buttons:** flat buttons; main actions are green, the rest white with a light border.
+- **Pages:** white pages with thin borders, also in every dialog.
+
+Nothing moved inside the pages, so every button and setting is where it was before.
 
 ## Usage
 
