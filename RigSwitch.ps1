@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.9.0'
+$script:AppVersion  = '8.9.1'
 $script:AppName     = 'RigSwitch'
 # Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
 $script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
@@ -6020,7 +6020,7 @@ function Invoke-TweakApply($Def) {
 }
 
 function Invoke-TweakRevert($Def) {
-    $backup = if ($script:TweakBackups.ContainsKey($Def.Id)) { @($script:TweakBackups[$Def.Id]) } else { @() }
+    $backup = @(if ($script:TweakBackups.ContainsKey($Def.Id)) { @($script:TweakBackups[$Def.Id]) } else { @() })
     switch ($Def.Kind) {
         'Registry' {
             if ($backup.Count -gt 0) {
@@ -8911,8 +8911,8 @@ function Update-PttEngine {
     try {
         Repair-PttInputIds
         $eff = Get-EffectivePtt
-        $inputs  = if ($eff) { @($eff.Settings.Inputs | Where-Object { $_ -and $_.Id }) } else { @() }
-        $hotkeys = if ($eff) { @($eff.Settings.Hotkeys | Where-Object { $_ -and [int]$_.Vk -gt 0 }) } else { @() }
+        $inputs  = @(if ($eff) { @($eff.Settings.Inputs | Where-Object { $_ -and $_.Id }) } else { @() })
+        $hotkeys = @(if ($eff) { @($eff.Settings.Hotkeys | Where-Object { $_ -and [int]$_.Vk -gt 0 }) } else { @() })
 
         if ($eff -and $inputs.Count -gt 0 -and $hotkeys.Count -gt 0) {
             $ids  = [string[]]@($inputs | ForEach-Object { [string]$_.Id })
@@ -11181,7 +11181,7 @@ function Fill-ControllerList([switch]$FromProfile) {
     $p = $ui.EditorProfile
     $lv = $ui.CtlList
     # Keep unsaved ticks/order when the list is only being refreshed by a new scan
-    $order = if (-not $FromProfile -and (Test-ControllerPageDirty)) { @(Get-CheckedControllerOrder) } elseif ($p) { @($p.DeviceIds) } else { @() }
+    $order = @(if (-not $FromProfile -and (Test-ControllerPageDirty)) { @(Get-CheckedControllerOrder) } elseif ($p) { @($p.DeviceIds) } else { @() })
     $ui.SuppressCheck = $true
     $lv.BeginUpdate()
     try {
@@ -14100,7 +14100,7 @@ function Copy-ProfileFromUi {
 }
 
 function Export-ProfilesFromUi([bool]$All) {
-    $list = if ($All) { @($script:Profiles) } else { @(Get-SelectedProfile | Where-Object { $_ }) }
+    $list = @(if ($All) { @($script:Profiles) } else { @(Get-SelectedProfile | Where-Object { $_ }) })
     if ($list.Count -eq 0) { return }
     $dlg = New-Object System.Windows.Forms.SaveFileDialog
     $dlg.Filter = 'Profile export (*.json)|*.json'
@@ -14125,7 +14125,7 @@ function Import-ProfilesFromUi {
     if ($dlg.ShowDialog($script:UI.Form) -eq [System.Windows.Forms.DialogResult]::OK) {
         try {
             $raw = Get-Content -LiteralPath $dlg.FileName -Raw | ConvertFrom-Json
-            $items = if ($raw.Profiles) { @($raw.Profiles) } elseif ($raw.Name) { @($raw) } else { @() }
+            $items = @(if ($raw.Profiles) { @($raw.Profiles) } elseif ($raw.Name) { @($raw) } else { @() })
             $added = @()
             foreach ($r in $items) {
                 if (-not $r.Name) { continue }

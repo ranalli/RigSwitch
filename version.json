@@ -1,5 +1,5 @@
 {
-  "version": "8.9.0",
-  "notes": "Profile categories: group profiles, open or close groups, category flyouts in the tray, and settings profiles can take from their category page by page.",
-  "sha256": "be099d29cbdc83e652df18a168d204ded6adfb60e5bef73e6f969e39035a78ac"
+  "version": "8.9.1",
+  "notes": "Fixes mic hotkeys staying off when only one hotkey (or one input) is set.",
+  "sha256": "55466099c70736f070917fc26a01cdc352e1e608957b27307ed194f238b2fc39"
 }
