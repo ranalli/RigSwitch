@@ -126,7 +126,6 @@ RigSwitch is a single, readable PowerShell script with no installer, no bundled 
 - **Compiled helpers:** C# written inside the script for audio, controller input, displays and dark mode. Windows compiles them on your PC, and the cached copies are hash-checked before every load.
 - **Reversible changes:** system changes only happen when you apply them, and are backed up and reversible.
 - **Network:** the only connection reads `version.json` from this repository to tell you about new versions. RigSwitch never downloads or runs code itself.
-- **VirusTotal:** this version has no self-updater, which two engines flagged in earlier versions. Scan results will be listed here.
 - **Check it yourself:** read the script, compare `Get-FileHash "$env:LOCALAPPDATA\RigSwitch\RigSwitch.ps1" -Algorithm SHA256` with the hash in `version.json`, or scan the file yourself.
 
 ## Files and requirements
