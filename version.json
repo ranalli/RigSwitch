@@ -1,5 +1,5 @@
 {
-  "version": "8.8.7",
-  "notes": "Display layouts now remember your open windows and put them back on the right monitors, and can open apps that aren't running.",
-  "sha256": "d2d8aa9b0edd6ed20d6143b6885d922ca70794eac84295eacc6ca55765164100"
+  "version": "8.9.0",
+  "notes": "Profile categories: group profiles, open or close groups, category flyouts in the tray, and settings profiles can take from their category page by page.",
+  "sha256": "be099d29cbdc83e652df18a168d204ded6adfb60e5bef73e6f969e39035a78ac"
 }

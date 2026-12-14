@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.8.7'
+$script:AppVersion  = '8.9.0'
 $script:AppName     = 'RigSwitch'
 # Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
 $script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
@@ -3625,6 +3625,7 @@ $script:AppSettings = [pscustomobject]@{
     AutoFixInterfaces = $true
     CacheCompiledHelpers = $true
     SafetyCheck15s    = $true
+    OtherProfilesExpanded = $true   # Profiles list: the "Not in a category" group is open
 }
 
 # ---------- Profile model ----------
@@ -3670,6 +3671,14 @@ function ConvertTo-PerfSettings($Raw) {
     return $s
 }
 
+# Profile settings a category can hold for its profiles (one per editor page; trigger programs always stay per profile)
+$script:InheritSections = @('Controllers', 'Apps', 'Audio', 'Displays', 'Perf')
+$script:PageSections = @{ Controllers = 'Controllers'; Apps = 'Apps'; AudioMic = 'Audio'; PDisp = 'Displays'; Perf = 'Perf' }
+$script:SectionPages = @{ Controllers = 'Controllers'; Apps = 'Apps'; Audio = 'AudioMic'; Displays = 'PDisp'; Perf = 'Perf' }
+$script:SectionShort = @{ Controllers = 'controllers'; Apps = 'apps'; Audio = 'audio & mic'; Displays = 'displays'; Perf = 'performance' }
+function New-InheritFlags { return [pscustomobject]@{ Controllers = $false; Apps = $false; Audio = $false; Displays = $false; Perf = $false } }
+function New-OwnSaved { return [pscustomobject]@{ Controllers = ''; Apps = ''; Audio = ''; Displays = ''; Perf = '' } }
+
 function New-ProfileObject([string]$Name) {
     return [pscustomobject]@{
         Name               = $Name
@@ -3688,6 +3697,9 @@ function New-ProfileObject([string]$Name) {
         IncludeRelated     = $false   # also switch the controllers' extra interfaces (same VID/PID)
         DeviceOrderDelayMs = 750
         Perf               = (New-PerfSettings)
+        Category           = ''         # category name ('' = none)
+        Inherit            = (New-InheritFlags)   # sections that use the category settings
+        OwnSaved           = (New-OwnSaved)       # this profile's own settings for a section, kept while it uses the category's
     }
 }
 
@@ -3708,6 +3720,11 @@ function ConvertTo-ProfileObject($Raw) {
     $o.IncludeRelated  = [bool]$Raw.IncludeRelated
     if ($null -ne $Raw.DeviceOrderDelayMs) { $o.DeviceOrderDelayMs = [Math]::Max(100, [Math]::Min(5000, [int]$Raw.DeviceOrderDelayMs)) }
     $o.Perf = ConvertTo-PerfSettings $Raw.Perf
+    $o.Category = [string]$Raw.Category
+    foreach ($k in $script:InheritSections) {
+        if ($Raw.Inherit) { $o.Inherit.$k = [bool]$Raw.Inherit.$k }
+        if ($Raw.OwnSaved) { $o.OwnSaved.$k = [string]$Raw.OwnSaved.$k }
+    }
     return $o
 }
 
@@ -3716,6 +3733,189 @@ function Copy-ProfileObject($ProfileObj, [string]$NewName) {
     $c = ConvertTo-ProfileObject (($ProfileObj | ConvertTo-Json -Depth 10) | ConvertFrom-Json)
     if ($NewName) { $c.Name = $NewName }
     return $c
+}
+
+# ---------- Categories ----------
+# A category groups profiles (Profiles list and tray menu) and holds settings its profiles can use page by page.
+# Inherited settings are copied into the profile (Sync-CategoryInheritance), so everything that reads a profile works unchanged.
+$script:Categories = [System.Collections.ArrayList]::new()
+
+function New-CategoryObject([string]$Name, [bool]$Expanded = $true, $RawSettings = $null) {
+    $set = if ($RawSettings) { ConvertTo-ProfileObject $RawSettings } else { New-ProfileObject '' }
+    $set.Name = "Category: $Name"; $set.TriggerExes = @(); $set.Category = ''
+    $set | Add-Member -NotePropertyName IsCategory -NotePropertyValue $true -Force
+    return [pscustomobject]@{ Name = $Name; Expanded = $Expanded; Settings = $set }
+}
+
+function Find-Category([string]$Name) {
+    if (-not $Name) { return $null }
+    return @($script:Categories | Where-Object { $_.Name -eq $Name } | Select-Object -First 1)[0]
+}
+
+function Test-ProfileInherits($P, [string]$Section) {
+    return [bool]($P -and $P.Category -and $P.Inherit -and $P.Inherit.$Section -and (Find-Category $P.Category))
+}
+
+# Copies one section of settings (deep copy) from a profile or category to another
+function Copy-ProfileSection($From, $To, [string]$Section) {
+    switch ($Section) {
+        'Controllers' {
+            $To.DeviceIds = @($From.DeviceIds | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            $To.EnforceDeviceOrder = [bool]$From.EnforceDeviceOrder
+            $To.IncludeRelated = [bool]$From.IncludeRelated
+            $To.DeviceOrderDelayMs = [int]$From.DeviceOrderDelayMs
+        }
+        'Apps' {
+            $To.SecondaryExes = @($From.SecondaryExes | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            $To.Perf.CloseApps = @($From.Perf.CloseApps | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            $To.Perf.RestartClosedApps = [bool]$From.Perf.RestartClosedApps
+        }
+        'Audio' {
+            $To.AudioOutputId = [string]$From.AudioOutputId; $To.AudioOutputName = [string]$From.AudioOutputName
+            $To.AudioInputId = [string]$From.AudioInputId; $To.AudioInputName = [string]$From.AudioInputName
+            $To.MirrorMode = if ($From.MirrorMode) { [string]$From.MirrorMode } else { 'Main' }
+            $To.MirrorTargets = @(ConvertTo-MirrorTargets $From.MirrorTargets)
+            $To.Ptt = ConvertTo-PttSettings $From.Ptt $true
+        }
+        'Displays' { $To.DisplayLayout = [string]$From.DisplayLayout }
+        'Perf' {
+            $keepClose = @($To.Perf.CloseApps); $keepRestart = [bool]$To.Perf.RestartClosedApps
+            $To.Perf = ConvertTo-PerfSettings $From.Perf
+            $To.Perf.CloseApps = $keepClose; $To.Perf.RestartClosedApps = $keepRestart
+        }
+    }
+}
+
+function Get-SectionJson($P, [string]$Section) {
+    $t = New-ProfileObject 'x'
+    Copy-ProfileSection $P $t $Section
+    return ($t | ConvertTo-Json -Depth 10 -Compress)
+}
+
+function Restore-SectionJson($P, [string]$Section, [string]$Json) {
+    $t = ConvertTo-ProfileObject ($Json | ConvertFrom-Json)
+    Copy-ProfileSection $t $P $Section
+}
+
+# Copies category settings into the profiles that use them. Returns the sections that changed for the active profile.
+function Sync-CategoryInheritance {
+    $changed = @()
+    $catJson = @{}
+    foreach ($p in $script:Profiles) {
+        if (-not $p.Category) { continue }
+        $c = Find-Category $p.Category
+        if (-not $c) { continue }
+        foreach ($sec in $script:InheritSections) {
+            if (-not $p.Inherit.$sec) { continue }
+            $key = "$($c.Name)|$sec"
+            if (-not $catJson.ContainsKey($key)) { $catJson[$key] = Get-SectionJson $c.Settings $sec }
+            if ((Get-SectionJson $p $sec) -ceq $catJson[$key]) { continue }
+            Copy-ProfileSection $c.Settings $p $sec
+            if ($script:ActiveProfileName -and $p.Name -eq $script:ActiveProfileName) { $changed += $sec }
+        }
+    }
+    return $changed
+}
+
+# The active profile's inherited settings changed (category edited): apply just what changed, shortly after
+function Request-InheritReapply([string[]]$Sections) {
+    if (-not $script:InheritPending) { $script:InheritPending = @{} }
+    foreach ($x in $Sections) { $script:InheritPending[$x] = $true }
+    if (-not $script:InheritTimer) {
+        $script:InheritTimer = New-Object System.Windows.Forms.Timer
+        $script:InheritTimer.Interval = 400
+        $script:InheritTimer.Add_Tick({ $script:InheritTimer.Stop(); Invoke-InheritReapply })
+    }
+    $script:InheritTimer.Stop(); $script:InheritTimer.Start()
+}
+
+function Invoke-InheritReapply {
+    $set = $script:InheritPending
+    $script:InheritPending = @{}
+    if (-not $set -or -not $set.Count) { return }
+    $p = Get-ActiveProfileObject
+    if (-not $p) { return }
+    Write-Log "Category settings changed: applying $((@($set.Keys) | Sort-Object) -join ', ') for '$($p.Name)'."
+    try {
+        if ($set.ContainsKey('Controllers')) { Apply-ProfileState -TargetProfileName $p.Name -ForceReapply $true; return }
+        if ($set.ContainsKey('Audio')) { Set-AudioForProfile $p; Update-AudioMirror -Force; Update-PttEngine }
+        if ($set.ContainsKey('Displays')) { Set-DisplayForProfile $p }
+        if ($set.ContainsKey('Perf')) { Restore-PerfState; Apply-PerfForProfile $p; Update-TriggerPriority }
+    } catch { Write-Log "Applying category settings failed: $($_.Exception.Message)" }
+}
+
+# Profiles are kept in list order: by category (in category order), then the ones in no category.
+# That order is also the priority order (top wins).
+function Sort-ProfilesByCategory {
+    if ($script:Categories.Count -eq 0) { return }
+    $order = New-Object System.Collections.ArrayList
+    foreach ($c in $script:Categories) { foreach ($p in @($script:Profiles | Where-Object { $_.Category -eq $c.Name })) { [void]$order.Add($p) } }
+    foreach ($p in @($script:Profiles | Where-Object { -not $_.Category })) { [void]$order.Add($p) }
+    $script:Profiles.Clear()
+    $script:Profiles.AddRange($order)
+}
+
+# Profiles whose category is gone (deleted, or an import from another PC) go back to no category
+function Repair-ProfileCategories {
+    foreach ($p in $script:Profiles) {
+        if ($p.Category -and -not (Find-Category $p.Category)) { $p.Category = ''; $p.Inherit = New-InheritFlags; $p.OwnSaved = New-OwnSaved }
+    }
+}
+
+function Get-ProfileGroups {
+    foreach ($c in $script:Categories) { @{ Category = $c; Profiles = @($script:Profiles | Where-Object { $_.Category -eq $c.Name }) } }
+    $loose = @($script:Profiles | Where-Object { -not $_.Category })
+    if ($loose.Count) { @{ Category = $null; Profiles = $loose } }
+}
+
+# Plain-language summary of a section, shown where a profile uses the category settings
+function Get-SectionSummary($S, [string]$Section) {
+    $files = { param($list) $n = @(@($list) | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetFileName([string]$_) }); if ($n.Count) { $n -join ', ' } else { 'none' } }
+    $txt = ''
+    switch ($Section) {
+        'Controllers' {
+            $names = @(@($S.DeviceIds) | Where-Object { $_ } | ForEach-Object {
+                $id = $_
+                $d = @($script:DeviceCache) | Where-Object { $_ -and $_.InstanceId -eq $id } | Select-Object -First 1
+                if ($d -and $d.ActualProductName) { [string]$d.ActualProductName } else { 'not connected' }
+            })
+            $txt = "$($names.Count) controller(s)$(if ($names.Count) { ': ' + ($names -join ', ') })"
+            if ($S.EnforceDeviceOrder) { $txt += "`nRe-enabled one by one in this order." }
+            if ($S.IncludeRelated) { $txt += "`nTheir extra interfaces are included." }
+        }
+        'Apps' {
+            $txt = "Companion apps: $(& $files $S.SecondaryExes)`nClosed while active: $(& $files $S.Perf.CloseApps)"
+            if (@($S.Perf.CloseApps).Count) { $txt += "$(if ($S.Perf.RestartClosedApps) { ' (restarted afterwards)' })" }
+        }
+        'Audio' {
+            $o = if ($S.AudioOutputName) { [string]$S.AudioOutputName } else { 'main default' }
+            $i = if ($S.AudioInputName) { [string]$S.AudioInputName } else { 'main default' }
+            $mir = 'main mirror list'
+            if ($S.MirrorMode -eq 'Off') { $mir = 'off' } elseif ($S.MirrorMode -eq 'Custom') { $mir = "$(@($S.MirrorTargets).Count) chosen device(s)" }
+            $txt = "Output: $o`nInput: $i`nMirroring: $mir`nMic hotkeys: $(Get-PttProfileSummary $S)"
+        }
+        'Displays' {
+            $v = [string]$S.DisplayLayout
+            if (-not $v) { $txt = "The default layout ($(if ($script:AppSettings.DefaultDisplayLayout) { $script:AppSettings.DefaultDisplayLayout } else { 'none set: displays stay as they are' }))" }
+            elseif ($v -eq '(keep)') { $txt = "Displays aren't changed." }
+            else { $txt = "Layout: $v" }
+        }
+        'Perf' {
+            $f = $S.Perf; $o = @()
+            if ($f.PowerPlanName) { $o += "power plan $($f.PowerPlanName)" }
+            if ($f.UsbSuspendOff) { $o += 'USB selective suspend off' }
+            if ($f.MouseAccelOff) { $o += 'mouse acceleration off' }
+            if ($f.FlushDns) { $o += 'DNS flush' }
+            if ($f.TriggerPriority -and $f.TriggerPriority -ne 'Default') { $o += "trigger priority $($f.TriggerPriority)" }
+            if ([int]$f.PointerSpeed -gt 0) { $o += "pointer speed $($f.PointerSpeed)" }
+            if ([int]$f.ScrollLines -ne 0) { $o += 'scroll lines' }
+            if ([int]$f.KeyDelay -ge 0 -or [int]$f.KeyRate -ge 0) { $o += 'key repeat' }
+            if ($f.BlockWinKey) { $o += 'Windows keys blocked' }
+            if ($f.AccessKeysOff) { $o += 'Sticky Keys shortcuts off' }
+            $txt = if ($o.Count) { 'While active: ' + ($o -join ', ') + '.' } else { 'Nothing is changed.' }
+        }
+    }
+    return $txt
 }
 
 function Get-UniqueProfileName([string]$Base) {
@@ -3788,6 +3988,9 @@ $script:TweakBackups = @{}
 $script:PerfState = $null
 
 function Save-Config {
+    $chg = @()
+    try { $chg = @(Sync-CategoryInheritance) } catch { Write-Log "Category settings sync failed: $($_.Exception.Message)" }
+    if ($chg.Count) { Request-InheritReapply $chg }
     try {
         $payload = [pscustomobject]@{
             Settings     = $script:AppSettings
@@ -3796,6 +3999,7 @@ function Save-Config {
             TweakBackups = $script:TweakBackups
             AudioFormatBackup = $script:AudioFormatBackup
             DisplayLayouts = @($script:DisplayLayouts)
+            Categories   = @($script:Categories)
             ProfileStats = $script:ProfileStats
             PerfRestore  = $script:PerfState
             Profiles     = @($script:Profiles)
@@ -3881,6 +4085,16 @@ function Load-Config {
                     })
                 }
             }
+            $script:Categories.Clear()
+            if ($raw -and $raw.Categories) {
+                foreach ($c in @($raw.Categories)) {
+                    if ($c -and $c.Name -and -not (Find-Category ([string]$c.Name))) { [void]$script:Categories.Add((New-CategoryObject ([string]$c.Name) ($c.Expanded -ne $false) $c.Settings)) }
+                }
+            }
+            if ($raw -and $raw.Settings -and $null -ne $raw.Settings.OtherProfilesExpanded) { $script:AppSettings.OtherProfilesExpanded = [bool]$raw.Settings.OtherProfilesExpanded }
+            Repair-ProfileCategories
+            Sort-ProfilesByCategory
+            [void](Sync-CategoryInheritance)
             if ($raw -and $raw.AudioFormatBackup) {
                 foreach ($prop in $raw.AudioFormatBackup.PSObject.Properties) { $script:AudioFormatBackup[$prop.Name] = [string]$prop.Value }
             }
@@ -6555,9 +6769,7 @@ function New-VrProfile {
     [void]$script:Profiles.Add($p)
     Save-Config
     Write-Log "Created profile '$name' (trigger SteamVR, headset audio $(if ($v.AudioOut.Count) { 'set' } else { 'not found' }))."
-    Refresh-ProfileList
-    $i = $script:Profiles.IndexOf($p)
-    if ($i -ge 0) { $script:UI.ProfileList.SelectedIndex = $i }
+    Refresh-ProfileList $p
     $script:UI.Tabs.SelectedTab = $script:UI.Tabs.TabPages['Profiles']
     [void][System.Windows.Forms.MessageBox]::Show("Profile '$name' created. It turns on while SteamVR runs, switches to the headset's speakers and mic$(if (-not $v.AudioOut.Count) { ' (once you pick them on its Audio & Mic page)' }), and keeps USB ports awake.`n`nTick any controllers or apps it should use, then save.", $script:AppName)
 }
@@ -9252,6 +9464,205 @@ function Exit-RigSwitch([string]$Reason = 'Exiting Tray Application...') {
         [System.Windows.Forms.Application]::Exit()
 }
 
+function New-ManualProfileItem($Prof) {
+    $pName = $Prof.Name
+    $miManual = New-Object System.Windows.Forms.ToolStripMenuItem("Enable '$pName' Profile (Manual)")
+    $miManual.Checked = ($script:ManualOverrideName -eq $pName)
+    $miManual.Tag = $pName
+    $miManual.Add_Click({
+        param($sender, $e)
+        $clickedName = [string]$sender.Tag
+        if ($script:ManualOverrideName -eq $clickedName) {
+            $script:ManualOverrideName = ''
+            Write-Log "Manual override disabled for '$clickedName'."
+            Check-Pollers
+            Rebuild-ContextMenu
+        } else {
+            $script:ManualOverrideName = $clickedName
+            Write-Log "Manual override enabled for '$clickedName'."
+            Apply-ProfileState -TargetProfileName $clickedName -ForceReapply $true
+        }
+        Update-Tooltip
+    })
+    return $miManual
+}
+
+# Tray > Manage Profiles > <profile>: just the name; the actions are in its flyout
+function New-ManageProfileItem($pObj) {
+    $pSub = New-Object System.Windows.Forms.ToolStripMenuItem([string]$pObj.Name)
+
+    # Select / Modify Controllers via Picker
+    $miPickDevs = New-Object System.Windows.Forms.ToolStripMenuItem('Select Controllers for This Profile...')
+    $miPickDevs.Tag = $pObj
+    $miPickDevs.Add_Click({
+        param($sender, $e)
+        $target = $sender.Tag
+        $picked = Show-ControllerPickerDialog -ProfileName $target.Name -PreselectedIds $target.DeviceIds
+        if ($null -ne $picked) {
+            $target.DeviceIds = @($picked)
+            Save-Config
+            Rebuild-ContextMenu
+            Write-Log "Updated '$($target.Name)' with $($picked.Count) controller(s)."
+            if ($script:ActiveProfileName -eq $target.Name) {
+                Apply-ProfileState -TargetProfileName $target.Name -ForceReapply $true
+            }
+        }
+    })
+
+    # Set Audio Devices for this profile
+    $miAudio = New-Object System.Windows.Forms.ToolStripMenuItem('Set Audio Devices for This Profile...')
+    $miAudio.Tag = $pObj
+    $miAudio.Add_Click({
+        param($sender, $e)
+        $target = $sender.Tag
+        $res = Show-AudioPickerDialog -Title "Audio Devices - $($target.Name)" `
+            -PromptText "Choose the audio devices Windows should use while '$($target.Name)' is active. '(Use main default)' falls back to the main default audio setting." `
+            -NoneLabel '(Use main default)' `
+            -CurrentOutputId $target.AudioOutputId -CurrentOutputName $target.AudioOutputName `
+            -CurrentInputId $target.AudioInputId -CurrentInputName $target.AudioInputName
+        if ($null -ne $res) {
+            $target.AudioOutputId   = $res.OutputId
+            $target.AudioOutputName = $res.OutputName
+            $target.AudioInputId    = $res.InputId
+            $target.AudioInputName  = $res.InputName
+            Save-Config
+            Rebuild-ContextMenu
+            Write-Log "Updated audio devices for '$($target.Name)' (Output: '$($res.OutputName)', Input: '$($res.InputName)')."
+            if ($script:ActiveProfileName -eq $target.Name) {
+                Apply-ProfileState -TargetProfileName $target.Name -ForceReapply $true
+            }
+        }
+    })
+
+    # Push-to-talk for this profile
+    $miPttProf = New-Object System.Windows.Forms.ToolStripMenuItem('Set Mic Hotkeys (PTT / PTM / Toggle) for This Profile...')
+    $miPttProf.Tag = $pObj
+    $miPttProf.Add_Click({
+        param($sender, $e)
+        $target = $sender.Tag
+        $res = Show-PttSettingsDialog -Title "Mic Hotkeys - $($target.Name)" -Current $target.Ptt -IsProfile $true -ProfileName $target.Name
+        if ($null -ne $res) {
+            if ($target.PSObject.Properties['Ptt']) { $target.Ptt = $res }
+            else { $target | Add-Member -NotePropertyName Ptt -NotePropertyValue $res }
+            Save-Config
+            Write-Log "Updated mic hotkeys for '$($target.Name)' (Mode: $($res.Mode), HotkeyMode: $($res.HotkeyMode), Inputs: $(@($res.Inputs).Count), Hotkeys: $(@($res.Hotkeys).Count), Delay: $($res.DelayMs) ms)."
+            Update-PttEngine
+            Update-Tooltip
+            Rebuild-ContextMenu
+        }
+    })
+
+    # Add Trigger Exes
+    $miAddTrig = New-Object System.Windows.Forms.ToolStripMenuItem('Add Trigger Executables (.exe)...')
+    $miAddTrig.Tag = $pObj
+    $miAddTrig.Add_Click({
+        param($sender, $e)
+        $target = $sender.Tag
+        $files = Select-MultipleExes "Add Trigger Executables for '$($target.Name)'"
+        if ($files.Count -gt 0) {
+            $merged = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($existing in $target.TriggerExes) { if ($existing) { [void]$merged.Add($existing) } }
+            foreach ($f in $files) { [void]$merged.Add($f) }
+            $target.TriggerExes = @($merged)
+            Save-Config
+            Rebuild-ContextMenu
+            Write-Log "Added trigger executable(s) to '$($target.Name)'."
+        }
+    })
+
+    # Remove Trigger Exes
+    $miRemTrig = New-Object System.Windows.Forms.ToolStripMenuItem('Remove Trigger Executables...')
+    $miRemTrig.Tag = $pObj
+    $miRemTrig.Add_Click({
+        param($sender, $e)
+        $target = $sender.Tag
+        $remaining = Show-RemoveItemsDialog -Title "Remove Trigger Executables - $($target.Name)" -PromptText "Check the trigger executables you want to remove:" -Items $target.TriggerExes
+        if ($null -ne $remaining) {
+            $target.TriggerExes = @($remaining)
+            Save-Config
+            Rebuild-ContextMenu
+            Write-Log "Updated trigger executables for '$($target.Name)'."
+        }
+    })
+
+    # Add Secondary Apps
+    $miAddSec = New-Object System.Windows.Forms.ToolStripMenuItem('Add Secondary Apps to Launch (.exe)...')
+    $miAddSec.Tag = $pObj
+    $miAddSec.Add_Click({
+        param($sender, $e)
+        $target = $sender.Tag
+        $files = Select-MultipleExes "Add Secondary Applications to Launch for '$($target.Name)'"
+        if ($files.Count -gt 0) {
+            $merged = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($existing in $target.SecondaryExes) { if ($existing) { [void]$merged.Add($existing) } }
+            foreach ($f in $files) { [void]$merged.Add($f) }
+            $target.SecondaryExes = @($merged)
+            Save-Config
+            Rebuild-ContextMenu
+            Write-Log "Added secondary app(s) to '$($target.Name)'."
+        }
+    })
+
+    # Remove Secondary Apps
+    $miRemSec = New-Object System.Windows.Forms.ToolStripMenuItem('Remove Secondary Apps...')
+    $miRemSec.Tag = $pObj
+    $miRemSec.Add_Click({
+        param($sender, $e)
+        $target = $sender.Tag
+        $remaining = Show-RemoveItemsDialog -Title "Remove Secondary Apps - $($target.Name)" -PromptText "Check the secondary applications you want to remove:" -Items $target.SecondaryExes
+        if ($null -ne $remaining) {
+            $target.SecondaryExes = @($remaining)
+            Save-Config
+            Rebuild-ContextMenu
+            Write-Log "Updated secondary apps for '$($target.Name)'."
+        }
+    })
+
+    # Delete Profile
+    $miDelProf = New-Object System.Windows.Forms.ToolStripMenuItem("Delete '$($pObj.Name)' Profile")
+    $miDelProf.Tag = $pObj
+    $miDelProf.Add_Click({
+        param($sender, $e)
+        $target = $sender.Tag
+        $confirm = [System.Windows.Forms.MessageBox]::Show(
+            "Are you sure you want to delete the '$($target.Name)' profile?",
+            'Delete Profile',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Warning
+        )
+        if ($confirm -eq [System.Windows.Forms.DialogResult]::Yes) {
+            if ($script:ManualOverrideName -eq $target.Name) { $script:ManualOverrideName = '' }
+            if ($script:ActiveProfileName -eq $target.Name) {
+                Apply-ProfileState -TargetProfileName ''
+            }
+            [void]$script:Profiles.Remove($target)
+            Save-Config
+            Rebuild-ContextMenu
+            Update-Tooltip
+            Write-Log "Deleted profile '$($target.Name)'."
+        }
+    })
+
+    [void]$pSub.DropDownItems.Add($miPickDevs)
+    [void]$pSub.DropDownItems.Add($miAudio)
+    [void]$pSub.DropDownItems.Add($miPttProf)
+    [void]$pSub.DropDownItems.Add('-')
+    [void]$pSub.DropDownItems.Add($miAddTrig)
+    [void]$pSub.DropDownItems.Add($miRemTrig)
+    [void]$pSub.DropDownItems.Add('-')
+    [void]$pSub.DropDownItems.Add($miAddSec)
+    [void]$pSub.DropDownItems.Add($miRemSec)
+    [void]$pSub.DropDownItems.Add('-')
+    [void]$pSub.DropDownItems.Add($miDelProf)
+
+    # Settings that come from the profile's category are changed on the category
+    $fromCat = '  (set by category)'
+    if (Test-ProfileInherits $pObj 'Controllers') { $miPickDevs.Enabled = $false; $miPickDevs.Text += $fromCat }
+    if (Test-ProfileInherits $pObj 'Audio') { foreach ($x in @($miAudio, $miPttProf)) { $x.Enabled = $false; $x.Text += $fromCat } }
+    if (Test-ProfileInherits $pObj 'Apps') { foreach ($x in @($miAddSec, $miRemSec)) { $x.Enabled = $false; $x.Text += $fromCat } }
+    return $pSub
+}
+
 function Rebuild-ContextMenu {
     $script:Menu.Items.Clear()
 
@@ -9267,27 +9678,16 @@ function Rebuild-ContextMenu {
         $miEmpty.Enabled = $false
         [void]$script:Menu.Items.Add($miEmpty)
     } else {
-        foreach ($prof in $script:Profiles) {
-            $pName = $prof.Name
-            $miManual = New-Object System.Windows.Forms.ToolStripMenuItem("Enable '$pName' Profile (Manual)")
-            $miManual.Checked = ($script:ManualOverrideName -eq $pName)
-            $miManual.Tag = $pName
-            $miManual.Add_Click({
-                param($sender, $e)
-                $clickedName = [string]$sender.Tag
-                if ($script:ManualOverrideName -eq $clickedName) {
-                    $script:ManualOverrideName = ''
-                    Write-Log "Manual override disabled for '$clickedName'."
-                    Check-Pollers
-                    Rebuild-ContextMenu
-                } else {
-                    $script:ManualOverrideName = $clickedName
-                    Write-Log "Manual override enabled for '$clickedName'."
-                    Apply-ProfileState -TargetProfileName $clickedName -ForceReapply $true
-                }
-                Update-Tooltip
-            })
-            [void]$script:Menu.Items.Add($miManual)
+        foreach ($grp in @(Get-ProfileGroups)) {
+            if ($grp.Category) {
+                $miCat = New-Object System.Windows.Forms.ToolStripMenuItem([string]$grp.Category.Name)
+                $miCat.Checked = [bool](@($grp.Profiles | Where-Object { $script:ManualOverrideName -and $_.Name -eq $script:ManualOverrideName }).Count)
+                foreach ($prof in $grp.Profiles) { [void]$miCat.DropDownItems.Add((New-ManualProfileItem $prof)) }
+                if (@($grp.Profiles).Count -eq 0) { $none = New-Object System.Windows.Forms.ToolStripMenuItem('(no profiles yet)'); $none.Enabled = $false; [void]$miCat.DropDownItems.Add($none) }
+                [void]$script:Menu.Items.Add($miCat)
+            } else {
+                foreach ($prof in $grp.Profiles) { [void]$script:Menu.Items.Add((New-ManualProfileItem $prof)) }
+            }
         }
     }
 
@@ -9309,179 +9709,23 @@ function Rebuild-ContextMenu {
 
     # 3. Manage Existing Profiles Submenu
     $miManage = New-Object System.Windows.Forms.ToolStripMenuItem('Manage Profiles')
-    if ($script:Profiles.Count -eq 0) {
+    if ($script:Profiles.Count -eq 0 -and $script:Categories.Count -eq 0) {
         $miManage.Enabled = $false
     } else {
-        foreach ($prof in $script:Profiles) {
-            $pObj = $prof
-            $audioTag = if ($pObj.AudioOutputId -or $pObj.AudioInputId) { 'Custom' } else { 'Default' }
-            $pSub = New-Object System.Windows.Forms.ToolStripMenuItem("$($pObj.Name)  [Devs: $($pObj.DeviceIds.Count) | Trigs: $($pObj.TriggerExes.Count) | Apps: $($pObj.SecondaryExes.Count) | Audio: $audioTag | PTT: $(Get-PttProfileSummary $pObj)]")
-
-            # Select / Modify Controllers via Picker
-            $miPickDevs = New-Object System.Windows.Forms.ToolStripMenuItem('Select Controllers for This Profile...')
-            $miPickDevs.Tag = $pObj
-            $miPickDevs.Add_Click({
-                param($sender, $e)
-                $target = $sender.Tag
-                $picked = Show-ControllerPickerDialog -ProfileName $target.Name -PreselectedIds $target.DeviceIds
-                if ($null -ne $picked) {
-                    $target.DeviceIds = @($picked)
-                    Save-Config
-                    Rebuild-ContextMenu
-                    Write-Log "Updated '$($target.Name)' with $($picked.Count) controller(s)."
-                    if ($script:ActiveProfileName -eq $target.Name) {
-                        Apply-ProfileState -TargetProfileName $target.Name -ForceReapply $true
-                    }
-                }
-            })
-
-            # Set Audio Devices for this profile
-            $miAudio = New-Object System.Windows.Forms.ToolStripMenuItem('Set Audio Devices for This Profile...')
-            $miAudio.Tag = $pObj
-            $miAudio.Add_Click({
-                param($sender, $e)
-                $target = $sender.Tag
-                $res = Show-AudioPickerDialog -Title "Audio Devices - $($target.Name)" `
-                    -PromptText "Choose the audio devices Windows should use while '$($target.Name)' is active. '(Use main default)' falls back to the main default audio setting." `
-                    -NoneLabel '(Use main default)' `
-                    -CurrentOutputId $target.AudioOutputId -CurrentOutputName $target.AudioOutputName `
-                    -CurrentInputId $target.AudioInputId -CurrentInputName $target.AudioInputName
-                if ($null -ne $res) {
-                    $target.AudioOutputId   = $res.OutputId
-                    $target.AudioOutputName = $res.OutputName
-                    $target.AudioInputId    = $res.InputId
-                    $target.AudioInputName  = $res.InputName
-                    Save-Config
-                    Rebuild-ContextMenu
-                    Write-Log "Updated audio devices for '$($target.Name)' (Output: '$($res.OutputName)', Input: '$($res.InputName)')."
-                    if ($script:ActiveProfileName -eq $target.Name) {
-                        Apply-ProfileState -TargetProfileName $target.Name -ForceReapply $true
-                    }
-                }
-            })
-
-            # Push-to-talk for this profile
-            $miPttProf = New-Object System.Windows.Forms.ToolStripMenuItem('Set Mic Hotkeys (PTT / PTM / Toggle) for This Profile...')
-            $miPttProf.Tag = $pObj
-            $miPttProf.Add_Click({
-                param($sender, $e)
-                $target = $sender.Tag
-                $res = Show-PttSettingsDialog -Title "Mic Hotkeys - $($target.Name)" -Current $target.Ptt -IsProfile $true -ProfileName $target.Name
-                if ($null -ne $res) {
-                    if ($target.PSObject.Properties['Ptt']) { $target.Ptt = $res }
-                    else { $target | Add-Member -NotePropertyName Ptt -NotePropertyValue $res }
-                    Save-Config
-                    Write-Log "Updated mic hotkeys for '$($target.Name)' (Mode: $($res.Mode), HotkeyMode: $($res.HotkeyMode), Inputs: $(@($res.Inputs).Count), Hotkeys: $(@($res.Hotkeys).Count), Delay: $($res.DelayMs) ms)."
-                    Update-PttEngine
-                    Update-Tooltip
-                    Rebuild-ContextMenu
-                }
-            })
-
-            # Add Trigger Exes
-            $miAddTrig = New-Object System.Windows.Forms.ToolStripMenuItem('Add Trigger Executables (.exe)...')
-            $miAddTrig.Tag = $pObj
-            $miAddTrig.Add_Click({
-                param($sender, $e)
-                $target = $sender.Tag
-                $files = Select-MultipleExes "Add Trigger Executables for '$($target.Name)'"
-                if ($files.Count -gt 0) {
-                    $merged = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-                    foreach ($existing in $target.TriggerExes) { if ($existing) { [void]$merged.Add($existing) } }
-                    foreach ($f in $files) { [void]$merged.Add($f) }
-                    $target.TriggerExes = @($merged)
-                    Save-Config
-                    Rebuild-ContextMenu
-                    Write-Log "Added trigger executable(s) to '$($target.Name)'."
-                }
-            })
-
-            # Remove Trigger Exes
-            $miRemTrig = New-Object System.Windows.Forms.ToolStripMenuItem('Remove Trigger Executables...')
-            $miRemTrig.Tag = $pObj
-            $miRemTrig.Add_Click({
-                param($sender, $e)
-                $target = $sender.Tag
-                $remaining = Show-RemoveItemsDialog -Title "Remove Trigger Executables - $($target.Name)" -PromptText "Check the trigger executables you want to remove:" -Items $target.TriggerExes
-                if ($null -ne $remaining) {
-                    $target.TriggerExes = @($remaining)
-                    Save-Config
-                    Rebuild-ContextMenu
-                    Write-Log "Updated trigger executables for '$($target.Name)'."
-                }
-            })
-
-            # Add Secondary Apps
-            $miAddSec = New-Object System.Windows.Forms.ToolStripMenuItem('Add Secondary Apps to Launch (.exe)...')
-            $miAddSec.Tag = $pObj
-            $miAddSec.Add_Click({
-                param($sender, $e)
-                $target = $sender.Tag
-                $files = Select-MultipleExes "Add Secondary Applications to Launch for '$($target.Name)'"
-                if ($files.Count -gt 0) {
-                    $merged = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-                    foreach ($existing in $target.SecondaryExes) { if ($existing) { [void]$merged.Add($existing) } }
-                    foreach ($f in $files) { [void]$merged.Add($f) }
-                    $target.SecondaryExes = @($merged)
-                    Save-Config
-                    Rebuild-ContextMenu
-                    Write-Log "Added secondary app(s) to '$($target.Name)'."
-                }
-            })
-
-            # Remove Secondary Apps
-            $miRemSec = New-Object System.Windows.Forms.ToolStripMenuItem('Remove Secondary Apps...')
-            $miRemSec.Tag = $pObj
-            $miRemSec.Add_Click({
-                param($sender, $e)
-                $target = $sender.Tag
-                $remaining = Show-RemoveItemsDialog -Title "Remove Secondary Apps - $($target.Name)" -PromptText "Check the secondary applications you want to remove:" -Items $target.SecondaryExes
-                if ($null -ne $remaining) {
-                    $target.SecondaryExes = @($remaining)
-                    Save-Config
-                    Rebuild-ContextMenu
-                    Write-Log "Updated secondary apps for '$($target.Name)'."
-                }
-            })
-
-            # Delete Profile
-            $miDelProf = New-Object System.Windows.Forms.ToolStripMenuItem("Delete '$($pObj.Name)' Profile")
-            $miDelProf.Tag = $pObj
-            $miDelProf.Add_Click({
-                param($sender, $e)
-                $target = $sender.Tag
-                $confirm = [System.Windows.Forms.MessageBox]::Show(
-                    "Are you sure you want to delete the '$($target.Name)' profile?",
-                    'Delete Profile',
-                    [System.Windows.Forms.MessageBoxButtons]::YesNo,
-                    [System.Windows.Forms.MessageBoxIcon]::Warning
-                )
-                if ($confirm -eq [System.Windows.Forms.DialogResult]::Yes) {
-                    if ($script:ManualOverrideName -eq $target.Name) { $script:ManualOverrideName = '' }
-                    if ($script:ActiveProfileName -eq $target.Name) {
-                        Apply-ProfileState -TargetProfileName ''
-                    }
-                    [void]$script:Profiles.Remove($target)
-                    Save-Config
-                    Rebuild-ContextMenu
-                    Update-Tooltip
-                    Write-Log "Deleted profile '$($target.Name)'."
-                }
-            })
-
-            [void]$pSub.DropDownItems.Add($miPickDevs)
-            [void]$pSub.DropDownItems.Add($miAudio)
-            [void]$pSub.DropDownItems.Add($miPttProf)
-            [void]$pSub.DropDownItems.Add('-')
-            [void]$pSub.DropDownItems.Add($miAddTrig)
-            [void]$pSub.DropDownItems.Add($miRemTrig)
-            [void]$pSub.DropDownItems.Add('-')
-            [void]$pSub.DropDownItems.Add($miAddSec)
-            [void]$pSub.DropDownItems.Add($miRemSec)
-            [void]$pSub.DropDownItems.Add('-')
-            [void]$pSub.DropDownItems.Add($miDelProf)
-
-            [void]$miManage.DropDownItems.Add($pSub)
+        foreach ($grp in @(Get-ProfileGroups)) {
+            if ($grp.Category) {
+                $miCat = New-Object System.Windows.Forms.ToolStripMenuItem([string]$grp.Category.Name)
+                $miCs = New-Object System.Windows.Forms.ToolStripMenuItem('Category settings...')
+                $miCs.Tag = $grp.Category
+                $miCs.Add_Click({ param($sender, $e) Show-CategoryInManager $sender.Tag })
+                [void]$miCat.DropDownItems.Add($miCs)
+                [void]$miCat.DropDownItems.Add('-')
+                foreach ($prof in $grp.Profiles) { [void]$miCat.DropDownItems.Add((New-ManageProfileItem $prof)) }
+                if (@($grp.Profiles).Count -eq 0) { $none = New-Object System.Windows.Forms.ToolStripMenuItem('(no profiles yet)'); $none.Enabled = $false; [void]$miCat.DropDownItems.Add($none) }
+                [void]$miManage.DropDownItems.Add($miCat)
+            } else {
+                foreach ($prof in $grp.Profiles) { [void]$miManage.DropDownItems.Add((New-ManageProfileItem $prof)) }
+            }
         }
     }
     [void]$script:Menu.Items.Add($miManage)
@@ -10372,11 +10616,51 @@ function Set-ScanIndicators([bool]$On, [string]$Text = '') {
 }
 
 # ---------- Data helpers ----------
+# Rows of the Profiles list: category headers, profiles, and the "Not in a category" header
+function Get-ProfileRows {
+    $rows = New-Object System.Collections.ArrayList
+    if ($script:Categories.Count -eq 0) {
+        foreach ($p in $script:Profiles) { [void]$rows.Add(@{ Kind = 'Profile'; Profile = $p; Indent = $false }) }
+        return ,$rows
+    }
+    foreach ($c in $script:Categories) {
+        $members = @($script:Profiles | Where-Object { $_.Category -eq $c.Name })
+        [void]$rows.Add(@{ Kind = 'Category'; Category = $c; Members = $members })
+        if ($c.Expanded) { foreach ($p in $members) { [void]$rows.Add(@{ Kind = 'Profile'; Profile = $p; Indent = $true }) } }
+    }
+    $loose = @($script:Profiles | Where-Object { -not $_.Category })
+    if ($loose.Count) {
+        [void]$rows.Add(@{ Kind = 'Other'; Members = $loose })
+        if ($script:AppSettings.OtherProfilesExpanded) { foreach ($p in $loose) { [void]$rows.Add(@{ Kind = 'Profile'; Profile = $p; Indent = $true }) } }
+    }
+    return ,$rows
+}
+
+function Get-SelectedRow {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.ProfileRows) { return $null }
+    $i = $ui.ProfileList.SelectedIndex
+    if ($i -lt 0 -or $i -ge $ui.ProfileRows.Count) { return $null }
+    return $ui.ProfileRows[$i]
+}
+
 function Get-SelectedProfile {
-    if (-not $script:UI) { return $null }
-    $i = $script:UI.ProfileList.SelectedIndex
-    if ($i -lt 0 -or $i -ge $script:Profiles.Count) { return $null }
-    return $script:Profiles[$i]
+    $r = Get-SelectedRow
+    if ($r -and $r.Kind -eq 'Profile') { return $r.Profile }
+    return $null
+}
+
+function Get-SelectedCategory {
+    $r = Get-SelectedRow
+    if ($r -and $r.Kind -eq 'Category') { return $r.Category }
+    return $null
+}
+
+# What the editor shows for the selected row: a profile, or a category's settings
+function Get-EditorTarget {
+    $c = Get-SelectedCategory
+    if ($c) { return $c.Settings }
+    return (Get-SelectedProfile)
 }
 
 function Get-DeviceUsers([string]$InstanceId) {
@@ -10390,11 +10674,19 @@ function Get-DeviceUsers([string]$InstanceId) {
 }
 
 function Get-ProfileSubtitle($ProfileObj) {
+    if ($ProfileObj.PSObject.Properties['IsCategory']) {
+        $cn = ([string]$ProfileObj.Name) -replace '^Category: ', ''
+        $members = @($script:Profiles | Where-Object { $_.Category -eq $cn })
+        $using = @($members | Where-Object { $m = $_; @($script:InheritSections | Where-Object { $m.Inherit.$_ }).Count -gt 0 })
+        return "Category  |  $($members.Count) profile(s), $($using.Count) using these settings"
+    }
     $parts = @("$(@($ProfileObj.DeviceIds).Count) controller(s)", "$(@($ProfileObj.TriggerExes).Count) trigger(s)")
     $mic = Get-PttProfileSummary $ProfileObj
     if ($mic -ne 'Global') { $parts += "Mic: $mic" }
     if ($ProfileObj.EnforceDeviceOrder) { $parts += 'ordered' }
     if ($ProfileObj.IncludeRelated) { $parts += '+ extra interfaces' }
+    $inh = @($script:InheritSections | Where-Object { Test-ProfileInherits $ProfileObj $_ })
+    if ($inh.Count) { $parts += "from $($ProfileObj.Category): $((@($inh | ForEach-Object { $script:SectionShort[$_] })) -join ', ')" }
     return ($parts -join '  |  ')
 }
 
@@ -10451,41 +10743,82 @@ function Update-ManagerHeader {
 }
 
 # ---------- Profiles list ----------
+# $SelectProfile: a profile, a category, a category's settings object, or 'Other' (the "Not in a category" header)
 function Refresh-ProfileList($SelectProfile = $null) {
     $ui = $script:UI
     if (-not $ui -or -not $ui.Ready) { return }
-    $current = if ($SelectProfile) { $SelectProfile } else { Get-SelectedProfile }
+    $wantOther = $false
+    $current = $SelectProfile
+    if ($current -is [string]) { $wantOther = ($current -eq 'Other'); $current = $null }
+    if (-not $current -and -not $wantOther) {
+        $r = Get-SelectedRow
+        if ($r) { if ($r.Kind -eq 'Profile') { $current = $r.Profile } elseif ($r.Kind -eq 'Category') { $current = $r.Category } else { $wantOther = $true } }
+    }
+    if ($current -and $current.PSObject.Properties['IsCategory']) { $current = @($script:Categories | Where-Object { $_.Settings -eq $current } | Select-Object -First 1)[0] }
+    # A profile picked from elsewhere: open its group so it can be shown
+    if ($SelectProfile -and $SelectProfile -isnot [string] -and $SelectProfile.PSObject.Properties['DeviceIds'] -and -not $SelectProfile.PSObject.Properties['IsCategory']) {
+        if ($SelectProfile.Category) { $c = Find-Category $SelectProfile.Category; if ($c) { $c.Expanded = $true } }
+        else { $script:AppSettings.OtherProfilesExpanded = $true }
+    }
+    $ui.ProfileRows = Get-ProfileRows
     $ui.SuppressSelect = $true
     try {
         $ui.ProfileList.BeginUpdate()
         $ui.ProfileList.Items.Clear()
-        foreach ($p in $script:Profiles) { [void]$ui.ProfileList.Items.Add($p.Name) }
+        foreach ($r in $ui.ProfileRows) {
+            $label = if ($r.Kind -eq 'Profile') { [string]$r.Profile.Name } elseif ($r.Kind -eq 'Category') { [string]$r.Category.Name } else { 'Not in a category' }
+            [void]$ui.ProfileList.Items.Add($label)
+        }
         $ui.ProfileList.EndUpdate()
-        $idx = if ($current) { $script:Profiles.IndexOf($current) } else { -1 }
-        if ($idx -lt 0 -and $script:Profiles.Count -gt 0) { $idx = 0 }
+        $idx = -1
+        for ($i = 0; $i -lt $ui.ProfileRows.Count; $i++) {
+            $r = $ui.ProfileRows[$i]
+            if (($r.Kind -eq 'Profile' -and $current -and $r.Profile -eq $current) -or ($r.Kind -eq 'Category' -and $current -and $r.Category -eq $current) -or ($r.Kind -eq 'Other' -and $wantOther)) { $idx = $i; break }
+        }
+        # The selected profile is in a group that was just collapsed: select the group's header
+        if ($idx -lt 0 -and $current -and $current.PSObject.Properties['DeviceIds']) {
+            for ($i = 0; $i -lt $ui.ProfileRows.Count; $i++) {
+                $r = $ui.ProfileRows[$i]
+                if (($r.Kind -eq 'Category' -and $current.Category -and $r.Category.Name -eq $current.Category) -or ($r.Kind -eq 'Other' -and -not $current.Category)) { $idx = $i; break }
+            }
+        }
+        if ($idx -lt 0) {
+            for ($i = 0; $i -lt $ui.ProfileRows.Count; $i++) { if ($ui.ProfileRows[$i].Kind -eq 'Profile') { $idx = $i; break } }
+            if ($idx -lt 0 -and $ui.ProfileRows.Count -gt 0) { $idx = 0 }
+        }
         $ui.ProfileList.SelectedIndex = $idx
     } finally { $ui.SuppressSelect = $false }
-    if ((Get-SelectedProfile) -ne $ui.EditorProfile) { Load-ProfileEditor }
+    if ((Get-EditorTarget) -ne $ui.EditorProfile -or -not $ui.EditorProfile) { Load-ProfileEditor }
     Fill-MicProfileList
     if ($ui.DashProfile -and $ui.DashProfile.Items.Count -ne $script:Profiles.Count) { Fill-DashProfileCombo }
 }
 
 function Load-ProfileEditor {
     $ui = $script:UI
-    $p = Get-SelectedProfile
+    $cat = Get-SelectedCategory
+    $p = Get-EditorTarget
     $ui.EditorProfile = $p
+    $ui.EditorCategory = $cat
     $has = [bool]$p
     $ui.ProfileTabs.Enabled = $has
     $ui.ProfileTabs.Visible = $has   # hidden rather than greyed out (disabled lists can't be themed)
-    foreach ($b in @($ui.BtnDup, $ui.BtnRename, $ui.BtnDelete, $ui.BtnUp, $ui.BtnDown, $ui.ProfileManual)) { $b.Enabled = $has }
+    foreach ($b in @($ui.BtnRename, $ui.BtnDelete, $ui.BtnUp, $ui.BtnDown)) { $b.Enabled = $has }
+    foreach ($b in @($ui.BtnDup, $ui.ProfileManual)) { $b.Enabled = ($has -and -not $cat) }
     if (-not $has) {
-        $ui.ProfileTitle.Text = 'No profiles yet - click New to create one'
-        $ui.ProfileSub.Text = 'A profile is a set of controllers, programs, audio devices and options that switch on together when a game starts.'
+        $row = Get-SelectedRow
+        if ($row -and $row.Kind -eq 'Other') {
+            $ui.ProfileTitle.Text = 'Not in a category'
+            $ui.ProfileSub.Text = "$(@($row.Members).Count) profile(s). Pick a category in a profile's Category box, or right-click it."
+        } else {
+            $ui.ProfileTitle.Text = 'No profiles yet - click New to create one'
+            $ui.ProfileSub.Text = 'A profile is a set of controllers, programs, audio devices and options that switch on together when a game starts.'
+        }
         $ui.CtlList.Items.Clear()
         foreach ($lb in @($ui.TrigList, $ui.SecList, $ui.CloseList)) { $lb.Items.Clear() }
+        Update-CategoryControls
         return
     }
-    $ui.ProfileTitle.Text = $p.Name
+    $ui.ProfileTitle.Text = if ($cat) { "$($cat.Name)  (category settings)" } else { $p.Name }
     $ui.ProfileSub.Text = Get-ProfileSubtitle $p
     $ui.ProfileManual.Text = if ($script:ManualOverrideName -eq $p.Name) { 'Release manual override' } else { 'Activate now (manual)' }
 
@@ -10520,6 +10853,272 @@ function Load-ProfileEditor {
     $ui.PerfKeyRate.SelectedIndex = [int]$p.Perf.KeyRate + 1
     $ui.PerfWinKey.Checked = [bool]$p.Perf.BlockWinKey
     $ui.PerfAccess.Checked = [bool]$p.Perf.AccessKeysOff
+    Update-CategoryControls
+}
+
+# Category box, "use the category settings" tick and the covers over inherited pages
+function Update-CategoryControls {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.PCat) { return }
+    $p = $ui.EditorProfile; $cat = $ui.EditorCategory
+    $isProfile = [bool]($p -and -not $cat)
+    $ui.PCat.Visible = $isProfile; $ui.PCatLabel.Visible = $isProfile
+    if ($isProfile) {
+        $ui.CatSuppress = $true
+        try {
+            $ui.PCat.Items.Clear()
+            [void]$ui.PCat.Items.Add('(No category)')
+            foreach ($c in $script:Categories) { [void]$ui.PCat.Items.Add([string]$c.Name) }
+            [void]$ui.PCat.Items.Add('New category...')
+            $c = Find-Category $p.Category
+            $ui.PCat.SelectedIndex = if ($c) { [Math]::Max(0, $ui.PCat.Items.IndexOf([string]$c.Name)) } else { 0 }
+        } finally { $ui.CatSuppress = $false }
+    }
+    # Categories have no trigger programs, and "Apply order now" needs an active profile
+    $ui.TrigGroup.Visible = -not $cat
+    $ui.AppsTable.ColumnStyles[0].Width = if ($cat) { 0 } else { 33.33 }
+    $ui.BtnOrderNow.Visible = -not $cat
+    Update-InheritControls
+}
+
+function Update-InheritControls {
+    $ui = $script:UI
+    if (-not $ui -or -not $ui.PInherit) { return }
+    $p = $ui.EditorProfile
+    $pc = if ($p -and -not $ui.EditorCategory -and $p.Category) { Find-Category $p.Category } else { $null }
+    $page = if ($ui.ProfileTabs.SelectedTab) { $ui.ProfileTabs.SelectedTab.Name } else { '' }
+    $sec = $script:PageSections[$page]
+    $ui.PInherit.Visible = [bool]($pc -and $sec)
+    if ($pc -and $sec) {
+        $ui.InheritSuppress = $true
+        $ui.PInherit.Text = if ($sec -eq 'Apps') { "Use the '$($pc.Name)' apps (triggers stay)" } else { "Use the '$($pc.Name)' category settings" }
+        $ui.PInherit.Checked = [bool]$p.Inherit.$sec
+        $ui.InheritSuppress = $false
+    }
+    if (-not $ui.InheritCovers) { return }
+    foreach ($k in @($ui.InheritCovers.Keys)) {
+        $cv = $ui.InheritCovers[$k]
+        $on = [bool]($pc -and $p.Inherit.$k)
+        if ($on) {
+            $cv.Title.Text = "Using the '$($pc.Name)' category settings"
+            $cv.Info.Text = (Get-SectionSummary $pc.Settings $k) + "`n`nChanges to the category apply to every profile that uses it."
+        }
+        $cv.Panel.Visible = $on
+        if ($on) { $cv.Panel.BringToFront() }
+    }
+}
+
+# Turns "use the category settings" on or off for one section of a profile
+function Set-ProfileInherit($P, [string]$Section, [bool]$On) {
+    $c = Find-Category $P.Category
+    if (-not $c -or ([bool]$P.Inherit.$Section -eq $On)) { Update-InheritControls; return }
+    if ($Section -eq 'Controllers') { Confirm-ControllerChanges }
+    $before = Get-SectionJson $P $Section
+    if ($On) {
+        $P.OwnSaved.$Section = $before       # kept, so unticking brings this profile's own settings back
+        $P.Inherit.$Section = $true
+        Copy-ProfileSection $c.Settings $P $Section
+    } else {
+        $P.Inherit.$Section = $false
+        if ($P.OwnSaved.$Section) { try { Restore-SectionJson $P $Section $P.OwnSaved.$Section } catch { Write-Log "Couldn't restore the own settings of '$($P.Name)': $($_.Exception.Message)" } }
+        $P.OwnSaved.$Section = ''
+    }
+    Save-Config
+    if ($script:ActiveProfileName -and $P.Name -eq $script:ActiveProfileName -and $before -cne (Get-SectionJson $P $Section)) { Request-InheritReapply @($Section) }
+    Write-Log "Profile '$($P.Name)': $($script:SectionShort[$Section]) $(if ($On) { "now come from category '$($c.Name)'" } else { 'are its own again' })."
+    Rebuild-ContextMenu
+    Load-ProfileEditor
+    $script:UI.ProfileList.Invalidate()
+    $script:UI.StatusText.Text = if ($On) { "'$($P.Name)' now uses the '$($c.Name)' $($script:SectionShort[$Section])." } else { "'$($P.Name)' uses its own $($script:SectionShort[$Section]) again." }
+}
+
+# Cover shown over a page whose settings come from the category
+function New-InheritCover($Parent, [string]$Section, [int]$Width) {
+    $pn = New-Object System.Windows.Forms.Panel
+    $pn.Dock = 'Fill'; $pn.Visible = $false; $pn.AutoScroll = $true
+    $t = New-UiLabel '' 16 18 $Width 28
+    $t.Font = $script:UI.FontH2
+    $i = New-UiLabel '' 18 56 $Width 150
+    $i.ForeColor = $script:Theme.Muted
+    $b1 = New-UiButton 'Edit category settings' 18 214 190 30 'Top,Left' $true
+    $b2 = New-UiButton "Use this profile's own settings" 216 214 230 30
+    $b1.Tag = $Section; $b2.Tag = $Section
+    $b1.Add_Click({ param($s, $e) Open-CategoryEditor ([string]$s.Tag) })
+    $b2.Add_Click({ param($s, $e) $pp = Get-SelectedProfile; if ($pp) { Set-ProfileInherit $pp ([string]$s.Tag) $false } })
+    $pn.Controls.AddRange(@($t, $i, $b1, $b2))
+    $Parent.Controls.Add($pn)
+    $pn.BringToFront()
+    return @{ Panel = $pn; Title = $t; Info = $i }
+}
+
+# From a profile's covered page to the same page of its category
+function Open-CategoryEditor([string]$Section) {
+    $p = $script:UI.EditorProfile
+    $c = if ($p) { Find-Category $p.Category } else { $null }
+    if (-not $c) { return }
+    Confirm-ControllerChanges
+    Refresh-ProfileList $c
+    $pg = $script:SectionPages[$Section]
+    if ($pg) { $script:UI.ProfileTabs.SelectedTab = $script:UI.ProfileTabs.TabPages[$pg] }
+}
+
+# Tray > Manage Profiles > category > Category settings...
+function Show-CategoryInManager($Category) {
+    Show-Manager 'Profiles'
+    if ($script:UI -and $script:UI.Ready) { Refresh-ProfileList $Category }
+}
+
+function Switch-ProfileGroup($Row) {
+    if (-not $Row) { return }
+    if ($Row.Kind -eq 'Category') { $Row.Category.Expanded = -not $Row.Category.Expanded; $sel = $Row.Category }
+    elseif ($Row.Kind -eq 'Other') { $script:AppSettings.OtherProfilesExpanded = -not $script:AppSettings.OtherProfilesExpanded; $sel = 'Other' }
+    else { return }
+    Save-Config
+    Refresh-ProfileList $sel
+}
+
+function Set-AllProfileGroups([bool]$Expanded) {
+    foreach ($c in $script:Categories) { $c.Expanded = $Expanded }
+    $script:AppSettings.OtherProfilesExpanded = $Expanded
+    Save-Config
+    Refresh-ProfileList
+}
+
+# ---------- Category actions ----------
+function New-CategoryFromUi([switch]$NoSelect) {
+    $name = ([string][Microsoft.VisualBasic.Interaction]::InputBox('Name for the new category (e.g. Racing, Flight, Space):', $script:AppName, '')).Trim()
+    if (-not $name) { return $null }
+    if (Find-Category $name) {
+        [void][System.Windows.Forms.MessageBox]::Show("A category named '$name' already exists.", $script:AppName)
+        return $null
+    }
+    $c = New-CategoryObject $name $true
+    $src = Get-SelectedProfile
+    if ($src) {
+        $ans = [System.Windows.Forms.MessageBox]::Show("Start the '$name' category with the settings of '$($src.Name)' (controllers, apps, audio and mic, displays, performance)?`n`nNo starts it empty. Trigger programs always stay with each profile.",
+            $script:AppName, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+        if ($ans -eq [System.Windows.Forms.DialogResult]::Yes) { foreach ($sec in $script:InheritSections) { Copy-ProfileSection $src $c.Settings $sec } }
+    }
+    [void]$script:Categories.Add($c)
+    Sort-ProfilesByCategory
+    Save-Config
+    Rebuild-ContextMenu | Out-Null
+    Write-Log "Created category '$name'."
+    if (-not $NoSelect) { Refresh-ProfileList $c | Out-Null }
+    $script:UI.StatusText.Text = "Category '$name' created. Put profiles in it with the Category box (top right of a profile) or by right-clicking them."
+    return $c
+}
+
+function Rename-CategoryFromUi($Category) {
+    if (-not $Category) { return }
+    $name = ([string][Microsoft.VisualBasic.Interaction]::InputBox('New name for the category:', $script:AppName, $Category.Name)).Trim()
+    if (-not $name -or $name -ceq $Category.Name) { return }
+    $other = Find-Category $name
+    if ($other -and $other -ne $Category) {
+        [void][System.Windows.Forms.MessageBox]::Show("A category named '$name' already exists.", $script:AppName)
+        return
+    }
+    foreach ($p in $script:Profiles) { if ($p.Category -eq $Category.Name) { $p.Category = $name } }
+    Write-Log "Renamed category '$($Category.Name)' to '$name'."
+    $Category.Name = $name
+    $Category.Settings.Name = "Category: $name"
+    Save-Config
+    Rebuild-ContextMenu
+    Refresh-ProfileList $Category
+    Load-ProfileEditor
+}
+
+function Remove-CategoryFromUi($Category) {
+    if (-not $Category) { return }
+    $members = @($script:Profiles | Where-Object { $_.Category -eq $Category.Name })
+    $ans = [System.Windows.Forms.MessageBox]::Show("Delete the category '$($Category.Name)'?`n`n$($members.Count) profile(s) in it leave the category and keep the settings they use now. No profiles are deleted.",
+        $script:AppName, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+    foreach ($p in $members) { $p.Category = ''; $p.Inherit = New-InheritFlags; $p.OwnSaved = New-OwnSaved }
+    [void]$script:Categories.Remove($Category)
+    Sort-ProfilesByCategory
+    Save-Config
+    Write-Log "Deleted category '$($Category.Name)'."
+    Rebuild-ContextMenu
+    Refresh-ProfileList $(if ($members.Count) { $members[0] } else { $null })
+}
+
+function Move-CategoryFromUi($Category, [int]$Delta) {
+    $i = $script:Categories.IndexOf($Category)
+    $j = $i + $Delta
+    if ($i -lt 0 -or $j -lt 0 -or $j -ge $script:Categories.Count) { return }
+    $script:Categories.RemoveAt($i)
+    $script:Categories.Insert($j, $Category)
+    Sort-ProfilesByCategory
+    Save-Config
+    Rebuild-ContextMenu
+    Refresh-ProfileList $Category
+}
+
+# Moves a profile into a category ('' = none). Settings it was using from the old category stay as its own.
+function Set-ProfileCategory($P, [string]$Name) {
+    if (-not $P) { return }
+    if ([string]$P.Category -eq $Name) { return }
+    Confirm-ControllerChanges
+    foreach ($sec in $script:InheritSections) { $P.Inherit.$sec = $false; $P.OwnSaved.$sec = '' }
+    $P.Category = $Name
+    Sort-ProfilesByCategory
+    Save-Config
+    Write-Log "Profile '$($P.Name)' moved to $(if ($Name) { "category '$Name'" } else { 'no category' })."
+    Rebuild-ContextMenu
+    Refresh-ProfileList $P
+    Load-ProfileEditor
+    $script:UI.StatusText.Text = if ($Name) { "'$($P.Name)' is in '$Name'. On any page, tick 'Use the '$Name' category settings' to share that page with the category." } else { "'$($P.Name)' is no longer in a category." }
+}
+
+# Right-click menu of the Profiles list
+function Fill-ProfileListMenu($Menu) {
+    $Menu.Items.Clear()
+    $r = Get-SelectedRow
+    if ($r -and $r.Kind -eq 'Profile') {
+        $p = $r.Profile
+        $mv = New-Object System.Windows.Forms.ToolStripMenuItem('Move to category')
+        foreach ($c in $script:Categories) {
+            $mi = New-Object System.Windows.Forms.ToolStripMenuItem([string]$c.Name)
+            $mi.Checked = ($p.Category -eq $c.Name)
+            $mi.Tag = @{ P = $p; C = [string]$c.Name }
+            $mi.Add_Click({ param($s, $e) Set-ProfileCategory $s.Tag.P $s.Tag.C })
+            [void]$mv.DropDownItems.Add($mi)
+        }
+        if ($script:Categories.Count) { [void]$mv.DropDownItems.Add('-') }
+        $mn = New-Object System.Windows.Forms.ToolStripMenuItem('No category')
+        $mn.Checked = -not $p.Category; $mn.Tag = @{ P = $p; C = '' }
+        $mn.Add_Click({ param($s, $e) Set-ProfileCategory $s.Tag.P $s.Tag.C })
+        [void]$mv.DropDownItems.Add($mn)
+        $mc = New-Object System.Windows.Forms.ToolStripMenuItem('New category...')
+        $mc.Tag = $p
+        $mc.Add_Click({ param($s, $e) $pp = $s.Tag; $c = New-CategoryFromUi -NoSelect; if ($c) { Set-ProfileCategory $pp $c.Name } })
+        [void]$mv.DropDownItems.Add($mc)
+        [void]$Menu.Items.Add($mv)
+        [void]$Menu.Items.Add('-')
+    }
+    if ($r -and $r.Kind -eq 'Category') {
+        $c = $r.Category
+        $m1 = New-Object System.Windows.Forms.ToolStripMenuItem($(if ($c.Expanded) { 'Collapse' } else { 'Expand' }))
+        $m1.Tag = $r; $m1.Add_Click({ param($s, $e) Switch-ProfileGroup $s.Tag })
+        $m2 = New-Object System.Windows.Forms.ToolStripMenuItem('Rename category...')
+        $m2.Tag = $c; $m2.Add_Click({ param($s, $e) Rename-CategoryFromUi $s.Tag })
+        $m3 = New-Object System.Windows.Forms.ToolStripMenuItem('Delete category')
+        $m3.Tag = $c; $m3.Add_Click({ param($s, $e) Remove-CategoryFromUi $s.Tag })
+        [void]$Menu.Items.AddRange(@($m1, $m2, $m3))
+        [void]$Menu.Items.Add('-')
+    }
+    $n1 = New-Object System.Windows.Forms.ToolStripMenuItem('New profile...')
+    $n1.Add_Click({ Confirm-ControllerChanges; New-ProfileFromUi })
+    $n2 = New-Object System.Windows.Forms.ToolStripMenuItem('New category...')
+    $n2.Add_Click({ Confirm-ControllerChanges; [void](New-CategoryFromUi) })
+    [void]$Menu.Items.AddRange(@($n1, $n2))
+    if ($script:Categories.Count) {
+        [void]$Menu.Items.Add('-')
+        $e1 = New-Object System.Windows.Forms.ToolStripMenuItem('Expand all'); $e1.Add_Click({ Set-AllProfileGroups $true })
+        $e2 = New-Object System.Windows.Forms.ToolStripMenuItem('Collapse all'); $e2.Add_Click({ Set-AllProfileGroups $false })
+        [void]$Menu.Items.AddRange(@($e1, $e2))
+    }
 }
 
 function Fill-PathList($ListBox, $Paths) {
@@ -12458,8 +13057,10 @@ $script:UiTipText = [ordered]@{
     BtnDashUpdate   = 'Checks GitHub for a newer version of this app.'
     DashProfiles    = 'Every profile with its status, controllers, trigger programs and usage stats.'
     # Profiles
-    ProfileList     = 'Your profiles. When several trigger programs run at once, the profile nearest the top wins.'
-    BtnNew          = 'Creates a new, empty profile.'
+    ProfileList     = 'Your profiles, grouped by category. Click the arrow on a category to open or close it, right-click for more. When several trigger programs run at once, the profile nearest the top wins.'
+    PCat            = 'Puts this profile in a category. Categories group profiles here and in the tray menu, and hold settings their profiles can share.'
+    PInherit        = 'Ticked: this page uses the category settings, and changes to the category apply here too. Unticked: the profile uses its own settings again (what it had before comes back).'
+    BtnNew          = 'Create a profile (in the selected category) or a new category.'
     BtnDup          = 'Copies the selected profile (controllers, apps, audio, mic and performance settings).'
     BtnDelete       = 'Deletes the selected profile.'
     BtnUp           = 'Moves the selected profile up (higher priority when several trigger programs run).'
@@ -12796,7 +13397,7 @@ function Initialize-ManagerWindow {
     $lb = New-Object System.Windows.Forms.ListBox
     $ui.ProfileList = $lb
     $lb.Location = UiPt 12 62; $lb.Size = UiSz 262 398; $lb.Anchor = 'Top,Bottom,Left'
-    $lb.DrawMode = 'OwnerDrawFixed'; $lb.ItemHeight = 44; $lb.IntegralHeight = $false; $lb.BorderStyle = 'FixedSingle'
+    $lb.DrawMode = 'OwnerDrawVariable'; $lb.ItemHeight = 44; $lb.IntegralHeight = $false; $lb.BorderStyle = 'FixedSingle'
     $y0 = 468
     $ui.BtnNew    = New-UiButton 'New' 12 $y0 84 30 'Bottom,Left' $true
     $ui.BtnDup    = New-UiButton 'Duplicate' 100 $y0 84 30 'Bottom,Left'
@@ -12809,10 +13410,16 @@ function Initialize-ManagerWindow {
     $ui.ProfileManual = New-UiButton 'Activate now (manual)' 12 ($y0 + 108) 262 30 'Bottom,Left'
     $cProf.Controls.AddRange(@($l1, $l2, $lb, $ui.BtnNew, $ui.BtnDup, $ui.BtnDelete, $ui.BtnUp, $ui.BtnDown, $ui.BtnRename, $ui.BtnImport, $ui.BtnExport, $ui.ProfileManual))
 
-    $ui.ProfileTitle = New-UiLabel '' 290 8 802 30 'Top,Left,Right'
-    $ui.ProfileTitle.Font = $ui.FontH2
-    $ui.ProfileSub = New-UiLabel '' 292 38 802 20 'Top,Left,Right'
-    $ui.ProfileSub.ForeColor = $script:Theme.Muted
+    $ui.ProfileTitle = New-UiLabel '' 290 8 500 30 'Top,Left,Right'
+    $ui.ProfileTitle.Font = $ui.FontH2; $ui.ProfileTitle.AutoEllipsis = $true
+    $ui.ProfileSub = New-UiLabel '' 292 38 470 20 'Top,Left,Right'
+    $ui.ProfileSub.ForeColor = $script:Theme.Muted; $ui.ProfileSub.AutoEllipsis = $true
+    $ui.PCatLabel = New-UiLabel 'Category:' 796 13 70 20 'Top,Right'
+    $ui.PCatLabel.TextAlign = 'MiddleRight'
+    $ui.PCat = New-Object System.Windows.Forms.ComboBox
+    $ui.PCat.DropDownStyle = 'DropDownList'; $ui.PCat.Location = UiPt 870 10; $ui.PCat.Size = UiSz 222 24; $ui.PCat.Anchor = 'Top,Right'
+    $ui.PInherit = New-Object System.Windows.Forms.CheckBox
+    $ui.PInherit.Location = UiPt 770 36; $ui.PInherit.Size = UiSz 322 22; $ui.PInherit.Anchor = 'Top,Right'; $ui.PInherit.Visible = $false
     $pt = New-Object System.Windows.Forms.TabControl
     $ui.ProfileTabs = $pt
     $pt.Appearance = 'FlatButtons'; $pt.ItemSize = UiSz 0 1; $pt.SizeMode = 'Fixed'
@@ -12829,7 +13436,7 @@ function Initialize-ManagerWindow {
     $pt.Bounds = New-Object System.Drawing.Rectangle(-4, -6, 810, 526)
     $ptHost.Add_Resize({ param($s, $e) try { $script:UI.ProfileTabs.Bounds = New-Object System.Drawing.Rectangle(-4, -6, ($s.ClientSize.Width + 8), ($s.ClientSize.Height + 10)) } catch { } })
     $segBar = New-SegmentBar $ui $pt 290 60 802
-    $cProf.Controls.AddRange(@($ui.ProfileTitle, $ui.ProfileSub, $segBar, $ptHost))
+    $cProf.Controls.AddRange(@($ui.ProfileTitle, $ui.ProfileSub, $ui.PCatLabel, $ui.PCat, $ui.PInherit, $segBar, $ptHost))
     $PW = 794; $PH = 516
     $cPc = New-UiCanvas $PW $PH; $cPau = New-UiCanvas $PW $PH; $cPp = New-UiCanvas $PW $PH; $cPd = New-UiCanvas $PW $PH
 
@@ -12874,8 +13481,20 @@ function Initialize-ManagerWindow {
     $ui.CloseRestart = New-Object System.Windows.Forms.CheckBox
     $ui.CloseRestart.Text = 'Restart them when the profile ends'; $ui.CloseRestart.AutoSize = $true
     $g3.Flow.Controls.Add($ui.CloseRestart)
-    $tbl.Controls.Add($g1.Group, 0, 0); $tbl.Controls.Add($g2.Group, 1, 0); $tbl.Controls.Add($g3.Group, 2, 0)
+    # Companion apps and apps to close sit together, so a category cover can replace both while triggers stay
+    $appsRight = New-Object System.Windows.Forms.Panel
+    $appsRight.Dock = 'Fill'; $appsRight.Margin = New-Object System.Windows.Forms.Padding(0)
+    $tbl2 = New-Object System.Windows.Forms.TableLayoutPanel
+    $tbl2.Dock = 'Fill'; $tbl2.ColumnCount = 2; $tbl2.RowCount = 1; $tbl2.Margin = New-Object System.Windows.Forms.Padding(0)
+    for ($i = 0; $i -lt 2; $i++) { [void]$tbl2.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 50))) }
+    [void]$tbl2.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    $tbl2.Controls.Add($g2.Group, 0, 0); $tbl2.Controls.Add($g3.Group, 1, 0)
+    $appsRight.Controls.Add($tbl2)
+    $tbl.Controls.Add($g1.Group, 0, 0); $tbl.Controls.Add($appsRight, 1, 0); $tbl.SetColumnSpan($appsRight, 2)
     $pa.Controls.Add($tbl)
+    $ui.AppsTable = $tbl; $ui.TrigGroup = $g1.Group
+    $ui.InheritCovers = @{}
+    $ui.InheritCovers['Apps'] = New-InheritCover $appsRight 'Apps' 470
 
     # ----- Audio & Mic page -----
     $gbA = New-Object System.Windows.Forms.GroupBox
@@ -13304,6 +13923,7 @@ function Initialize-ManagerWindow {
     foreach ($pair in @(@($pgDash, $cDash), @($pgProf, $cProf), @($pgDev, $cDev), @($pgTest, $cTest), @($pgIds, $cIds), @($pgUsb, $cUsb), @($pgAud, $cAud), @($pgMic, $cMic), @($pgTw, $cTw), @($pgLog, $cLog), @($pgKbm, $cKbm), @($pgVr, $cVr), @($pgDisp, $cDisp), @($pdsp, $cPd), @($pc, $cPc), @($pau, $cPau), @($pp, $cPp))) {
         Attach-UiCanvas $pair[0] $pair[1]
     }
+    foreach ($pair in @(@($pc, 'Controllers'), @($pau, 'Audio'), @($pdsp, 'Displays'), @($pp, 'Perf'))) { $ui.InheritCovers[$pair[1]] = New-InheritCover $pair[0] $pair[1] 740 }
 
     Set-UiTips
     Register-ManagerEvents
@@ -13392,9 +14012,14 @@ function New-ProfileFromUi {
         return
     }
     $np = New-ProfileObject $name
+    # New profiles go into the category that's selected (or the selected profile's category)
+    $selCat = Get-SelectedCategory
+    if (-not $selCat) { $sp = Get-SelectedProfile; if ($sp) { $selCat = Find-Category $sp.Category } }
+    if ($selCat) { $np.Category = $selCat.Name }
     [void]$script:Profiles.Add($np)
+    Sort-ProfilesByCategory
     Save-Config
-    Write-Log "Created profile '$name' (manager)."
+    Write-Log "Created profile '$name' (manager)$(if ($selCat) { " in category '$($selCat.Name)'" })."
     Rebuild-ContextMenu
     Refresh-ProfileList $np
     $script:UI.ProfileTabs.SelectedIndex = 0
@@ -13402,6 +14027,8 @@ function New-ProfileFromUi {
 }
 
 function Rename-ProfileFromUi {
+    $c = Get-SelectedCategory
+    if ($c) { Rename-CategoryFromUi $c; return }
     $p = Get-SelectedProfile
     if (-not $p) { return }
     $raw = [Microsoft.VisualBasic.Interaction]::InputBox('New name for the profile:', $script:AppName, $p.Name)
@@ -13427,6 +14054,8 @@ function Rename-ProfileFromUi {
 }
 
 function Remove-ProfileFromUi {
+    $c = Get-SelectedCategory
+    if ($c) { Remove-CategoryFromUi $c; return }
     $p = Get-SelectedProfile
     if (-not $p) { return }
     $ans = [System.Windows.Forms.MessageBox]::Show("Delete the profile '$($p.Name)'?", $script:AppName,
@@ -13445,11 +14074,14 @@ function Remove-ProfileFromUi {
 }
 
 function Move-ProfileFromUi([int]$Delta) {
+    $c = Get-SelectedCategory
+    if ($c) { Move-CategoryFromUi $c $Delta; return }
     $p = Get-SelectedProfile
     if (-not $p) { return }
     $i = $script:Profiles.IndexOf($p)
     $j = $i + $Delta
     if ($j -lt 0 -or $j -ge $script:Profiles.Count) { return }
+    if ([string]$script:Profiles[$j].Category -ne [string]$p.Category) { return }   # moves stay inside the category
     $script:Profiles.RemoveAt($i)
     $script:Profiles.Insert($j, $p)
     Save-Config
@@ -13499,9 +14131,11 @@ function Import-ProfilesFromUi {
                 if (-not $r.Name) { continue }
                 $np = ConvertTo-ProfileObject $r
                 $np.Name = Get-UniqueProfileName $np.Name
+                if ($np.Category -and -not (Find-Category $np.Category)) { $np.Category = ''; $np.Inherit = New-InheritFlags; $np.OwnSaved = New-OwnSaved }
                 [void]$script:Profiles.Add($np)
                 $added += $np
             }
+            Sort-ProfilesByCategory
             Save-Config
             Rebuild-ContextMenu
             if ($added.Count -gt 0) { Refresh-ProfileList $added[0] }
@@ -13528,6 +14162,10 @@ function Confirm-ControllerChanges {
 
 function Edit-ProfileMic($ProfileObj) {
     if (-not $ProfileObj) { return }
+    if (Test-ProfileInherits $ProfileObj 'Audio') {
+        [void][System.Windows.Forms.MessageBox]::Show("'$($ProfileObj.Name)' uses the '$($ProfileObj.Category)' category's audio and mic settings. Change them on the category, or untick 'Use the category settings' on the profile's Audio & Mic page.", $script:AppName)
+        return
+    }
     $res = Show-PttSettingsDialog -Title "Mic Hotkeys - $($ProfileObj.Name)" -Current $ProfileObj.Ptt -IsProfile $true -ProfileName $ProfileObj.Name
     if ($null -eq $res) { return }
     $ProfileObj.Ptt = $res
@@ -13803,37 +14441,122 @@ function Register-ManagerEvents {
     $ui.BtnVrUsb.Add_Click({ Invoke-VrTweak 'UsbSuspendOff' })
 
     # ----- Profiles list -----
+    $ui.ProfileList.Add_MeasureItem({
+        param($s, $e)
+        try { $r = $script:UI.ProfileRows[$e.Index]; $e.ItemHeight = if ($r.Kind -eq 'Profile') { 44 } else { 32 } } catch { $e.ItemHeight = 44 }
+    })
     $ui.ProfileList.Add_DrawItem({
         param($s, $e)
         try {
-            if ($e.Index -lt 0 -or $e.Index -ge $script:Profiles.Count) { return }
-            $p = $script:Profiles[$e.Index]
+            $rows = $script:UI.ProfileRows
+            if (-not $rows -or $e.Index -lt 0 -or $e.Index -ge $rows.Count) { return }
+            $r = $rows[$e.Index]
             $g = $e.Graphics
             $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
             $b = $e.Bounds
             $sel = (($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0)
+            if ($r.Kind -ne 'Profile') {
+                # Category header: arrow, name, live dot and profile count
+                $open = if ($r.Kind -eq 'Category') { [bool]$r.Category.Expanded } else { [bool]$script:AppSettings.OtherProfilesExpanded }
+                $bg = if ($sel) { $script:Theme.AccentBg } else { $script:Theme.Page }
+                $br = New-Object System.Drawing.SolidBrush($bg); $g.FillRectangle($br, $b); $br.Dispose()
+                if ($sel) { $br = New-Object System.Drawing.SolidBrush($script:Theme.Accent); $g.FillRectangle($br, $b.X, $b.Y, 4, $b.Height); $br.Dispose() }
+                $arrow = if ($open) { [string][char]0x25BE } else { [string][char]0x25B8 }
+                [System.Windows.Forms.TextRenderer]::DrawText($g, $arrow, $script:UI.FontBold, (UiPt ($b.X + 9) ($b.Y + 6)), $script:Theme.Muted)
+                $name = if ($r.Kind -eq 'Category') { [string]$r.Category.Name } else { 'Not in a category' }
+                $nameColor = if ($r.Kind -eq 'Category') { $script:Theme.Text } else { $script:Theme.Muted }
+                [System.Windows.Forms.TextRenderer]::DrawText($g, $name.ToUpper(), $script:UI.FontBold, (UiPt ($b.X + 28) ($b.Y + 7)), $nameColor)
+                $members = @($r.Members)
+                $cnt = "$($members.Count)"
+                $rc = New-Object System.Drawing.Rectangle(($b.Right - 46), $b.Y, 38, $b.Height)
+                [System.Windows.Forms.TextRenderer]::DrawText($g, $cnt, $script:UI.FontSmall, $rc, $script:Theme.Muted, ([System.Windows.Forms.TextFormatFlags]'Right,VerticalCenter'))
+                $hot = @($members | Where-Object { $_.Name -eq $script:ManualOverrideName -or $_.Name -eq $script:ActiveProfileName } | Where-Object { $_.Name })
+                if ($hot.Count) {
+                    $dot = if (@($hot | Where-Object { $_.Name -eq $script:ManualOverrideName }).Count) { $script:Theme.Accent } else { $script:Theme.Ok }
+                    $br = New-Object System.Drawing.SolidBrush($dot); $g.FillEllipse($br, ($b.Right - 58), ($b.Y + 11), 9, 9); $br.Dispose()
+                }
+                $pen = New-Object System.Drawing.Pen($script:Theme.Border)
+                $g.DrawLine($pen, $b.X, ($b.Bottom - 1), $b.Right, ($b.Bottom - 1)); $pen.Dispose()
+                return
+            }
+            $p = $r.Profile
+            $ix = if ($r.Indent) { 14 } else { 0 }
             $bg = if ($sel) { $script:Theme.AccentBg } else { $script:Theme.Surface }
             $br = New-Object System.Drawing.SolidBrush($bg); $g.FillRectangle($br, $b); $br.Dispose()
             if ($sel) { $br = New-Object System.Drawing.SolidBrush($script:Theme.Accent); $g.FillRectangle($br, $b.X, $b.Y, 4, $b.Height); $br.Dispose() }
             $dot = if ($script:ManualOverrideName -eq $p.Name) { $script:Theme.Accent } elseif ($script:ActiveProfileName -eq $p.Name) { $script:Theme.Ok } else { $script:Theme.Border }
-            $br = New-Object System.Drawing.SolidBrush($dot); $g.FillEllipse($br, ($b.X + 12), ($b.Y + 16), 10, 10); $br.Dispose()
-            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$p.Name, $script:UI.FontBold, (UiPt ($b.X + 30) ($b.Y + 4)), $script:Theme.Text)
-            [System.Windows.Forms.TextRenderer]::DrawText($g, (Get-ProfileSubtitle $p), $script:UI.FontSmall, (UiPt ($b.X + 30) ($b.Y + 24)), $script:Theme.Muted)
+            $br = New-Object System.Drawing.SolidBrush($dot); $g.FillEllipse($br, ($b.X + 12 + $ix), ($b.Y + 16), 10, 10); $br.Dispose()
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$p.Name, $script:UI.FontBold, (UiPt ($b.X + 30 + $ix) ($b.Y + 4)), $script:Theme.Text)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, (Get-ProfileSubtitle $p), $script:UI.FontSmall, (UiPt ($b.X + 30 + $ix) ($b.Y + 24)), $script:Theme.Muted)
             $pen = New-Object System.Drawing.Pen($script:Theme.Border)
             $g.DrawLine($pen, $b.X, ($b.Bottom - 1), $b.Right, ($b.Bottom - 1)); $pen.Dispose()
         } catch { }
     })
     $ui.ProfileList.Add_SelectedIndexChanged({
         if ($script:UI.SuppressSelect) { return }
-        $p = Get-SelectedProfile
-        if ($p -eq $script:UI.EditorProfile) { return }
+        $p = Get-EditorTarget
+        if ($p -and $p -eq $script:UI.EditorProfile) { return }
         Confirm-ControllerChanges
         Load-ProfileEditor
         Update-ManagerHeader
     })
-    $ui.ProfileList.Add_DoubleClick({ Rename-ProfileFromUi })
+    # Click the arrow of a category to open or close it; right-click selects the row for the menu
+    $ui.ProfileList.Add_MouseDown({
+        param($s, $e)
+        $script:UI.ListClickX = $e.X
+        $i = $s.IndexFromPoint($e.Location)
+        if ($i -lt 0 -or -not $script:UI.ProfileRows -or $i -ge $script:UI.ProfileRows.Count) { return }
+        if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Right) { if ($s.SelectedIndex -ne $i) { $s.SelectedIndex = $i }; return }
+        $r = $script:UI.ProfileRows[$i]
+        if ($r.Kind -ne 'Profile' -and $e.X -lt 26) { $script:UI.ToggleRow = $r }
+    })
+    $ui.ProfileList.Add_MouseUp({
+        param($s, $e)
+        $r = $script:UI.ToggleRow
+        $script:UI.ToggleRow = $null
+        if ($r) { Switch-ProfileGroup $r }
+    })
+    $ui.ProfileList.Add_DoubleClick({
+        $r = Get-SelectedRow
+        if ($r -and $r.Kind -ne 'Profile') { if ([int]$script:UI.ListClickX -ge 26) { Switch-ProfileGroup $r } }
+        else { Rename-ProfileFromUi }
+    })
+    $ui.ProfileList.Add_KeyDown({
+        param($s, $e)
+        $r = Get-SelectedRow
+        if (-not $r -or $r.Kind -eq 'Profile') { return }
+        $open = if ($r.Kind -eq 'Category') { [bool]$r.Category.Expanded } else { [bool]$script:AppSettings.OtherProfilesExpanded }
+        if (($e.KeyCode -eq 'Left' -and $open) -or ($e.KeyCode -eq 'Right' -and -not $open)) { $e.Handled = $true; Switch-ProfileGroup $r }
+    })
+    $ui.ProfileListMenu = New-Object System.Windows.Forms.ContextMenuStrip
+    $ui.ProfileListMenu.Add_Opening({ param($s, $e) Fill-ProfileListMenu $s })
+    $ui.ProfileList.ContextMenuStrip = $ui.ProfileListMenu
+    $ui.PCat.Add_SelectedIndexChanged({
+        if ($script:UI.CatSuppress) { return }
+        $p = Get-SelectedProfile
+        if (-not $p) { return }
+        $cb = $script:UI.PCat; $i = $cb.SelectedIndex
+        if ($i -eq $cb.Items.Count - 1) {
+            $c = New-CategoryFromUi -NoSelect
+            if ($c) { Set-ProfileCategory $p $c.Name } else { Update-CategoryControls }
+            return
+        }
+        Set-ProfileCategory $p $(if ($i -le 0) { '' } else { [string]$cb.Items[$i] })
+    })
+    $ui.PInherit.Add_Click({
+        if ($script:UI.InheritSuppress) { return }
+        $p = Get-SelectedProfile
+        if (-not $p) { return }
+        $sec = $script:PageSections[[string]$script:UI.ProfileTabs.SelectedTab.Name]
+        if ($sec) { Set-ProfileInherit $p $sec $script:UI.PInherit.Checked }
+    })
 
-    $ui.BtnNew.Add_Click({ Confirm-ControllerChanges; New-ProfileFromUi })
+    $ui.NewMenu = New-Object System.Windows.Forms.ContextMenuStrip
+    $miNewP = $ui.NewMenu.Items.Add('New profile...')
+    $miNewC = $ui.NewMenu.Items.Add('New category...')
+    $miNewP.Add_Click({ Confirm-ControllerChanges; New-ProfileFromUi })
+    $miNewC.Add_Click({ Confirm-ControllerChanges; [void](New-CategoryFromUi) })
+    $ui.BtnNew.Add_Click({ $script:UI.NewMenu.Show($script:UI.BtnNew, (UiPt 0 $script:UI.BtnNew.Height)) })
     $ui.BtnDup.Add_Click({ Confirm-ControllerChanges; Copy-ProfileFromUi })
     $ui.BtnDelete.Add_Click({ Remove-ProfileFromUi })
     $ui.BtnUp.Add_Click({ Move-ProfileFromUi -1 })
@@ -13865,6 +14588,7 @@ function Register-ManagerEvents {
 
     $ui.ProfileTabs.Add_SelectedIndexChanged({
         if ($script:UI.ProfileTabs.SelectedTab.Name -eq 'Controllers' -and $null -eq $script:DeviceCache) { Request-DeviceScan $false }
+        Update-InheritControls
     })
 
     # ----- Controllers page -----
@@ -14169,7 +14893,7 @@ function Register-ManagerEvents {
         $i = $script:UI.DashProfiles.SelectedIndices[0]
         if ($i -lt $script:Profiles.Count) {
             $script:UI.Tabs.SelectedTab = $script:UI.Tabs.TabPages['Profiles']
-            $script:UI.ProfileList.SelectedIndex = $i
+            Refresh-ProfileList $script:Profiles[$i]
         }
     })
 

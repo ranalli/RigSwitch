@@ -6,7 +6,7 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 **Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude. This tool is designed for me. If you find a use, awesome!
 
-**Current version: 8.8.7**
+**Current version: 8.9.0**
 
 ## Quick Start
 
@@ -44,6 +44,9 @@ The Dashboard shows what's active, recent activity and quick actions. Everything
 ![Profile editor](screenshots/profiles.png)
 
 Each profile has pages for **Controllers**, **Triggers & Apps**, **Audio & Mic**, **Displays** and **Performance & input**. If several triggers run at once, the profile highest in the list wins. You can also activate a profile manually from the Dashboard or the tray.
+
+- **Categories:** group profiles (for example *Racing* and *Flight*). Click a category's arrow to open or close it. Use **New > New category...**, the **Category** box on a profile, or right-click a profile to move it.
+- **Shared settings:** a category has the same pages as a profile, except trigger programs. On any page of a profile, tick **Use the category settings** to take that page from the category. Changes to the category then reach every profile using it, including the active one. Untick it to get the profile's own settings back.
 
 ### Devices and controllers
 
@@ -113,8 +116,8 @@ Light and dark mode (toggle in the header, or **Match Windows** in Settings), to
 | Item | What it does |
 |---|---|
 | **Open RigSwitch...** | Opens the window (or double-click the icon). |
-| **Enable '*profile*' Profile (Manual)** | Turns a profile on by hand (or off again), whatever is running. |
-| **+ Create New Profile... / Manage Profiles** | Create a profile, or set a profile's controllers, audio devices and mic hotkeys straight from the tray. |
+| **Enable '*profile*' Profile (Manual)** | Turns a profile on by hand (or off again), whatever is running. Profiles in a category are in that category's flyout. |
+| **+ Create New Profile... / Manage Profiles** | Create a profile, or set a profile's controllers, audio devices and mic hotkeys straight from the tray. Profiles are listed by name, grouped by category; each category also has **Category settings...**. |
 | **Displays** | Apply a saved layout, put windows back for the current layout, turn monitors on or off, choose the primary monitor and set the default layout. |
 | **Pause / Settings / Exit** | Pause profile switching, open Settings, or close RigSwitch (your defaults are restored). |
 
