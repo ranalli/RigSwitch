@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.8.6'
+$script:AppVersion  = '8.8.7'
 $script:AppName     = 'RigSwitch'
 # Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
 $script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
@@ -3865,7 +3865,21 @@ function Load-Config {
             }
             if ($raw -and $raw.DisplayLayouts) {
                 $script:DisplayLayouts.Clear()
-                foreach ($l in @($raw.DisplayLayouts)) { if ($l.Name -and $l.Snapshot) { [void]$script:DisplayLayouts.Add([pscustomobject]@{ Name = [string]$l.Name; Snapshot = [string]$l.Snapshot; Signature = [string]$l.Signature; Summary = [string]$l.Summary }) } }
+                foreach ($l in @($raw.DisplayLayouts)) {
+                    if (-not ($l.Name -and $l.Snapshot)) { continue }
+                    $wl = @(@($l.Windows) | Where-Object { $_ -and $_.Exe } | ForEach-Object {
+                        [pscustomobject]@{
+                            Exe = [string]$_.Exe; App = [string]$_.App; Class = [string]$_.Class; Title = [string]$_.Title
+                            Monitor = [string]$_.Monitor; MonitorName = [string]$_.MonitorName; State = [string]$_.State
+                            RelX = [int]$_.RelX; RelY = [int]$_.RelY; W = [int]$_.W; H = [int]$_.H; WorkW = [int]$_.WorkW; WorkH = [int]$_.WorkH
+                            Include = ($_.Include -ne $false)
+                        }
+                    })
+                    [void]$script:DisplayLayouts.Add([pscustomobject]@{
+                        Name = [string]$l.Name; Snapshot = [string]$l.Snapshot; Signature = [string]$l.Signature; Summary = [string]$l.Summary
+                        Windows = $wl; RestoreWindows = ($l.RestoreWindows -ne $false); OpenMissing = ($l.OpenMissing -eq $true)
+                    })
+                }
             }
             if ($raw -and $raw.AudioFormatBackup) {
                 foreach ($prop in $raw.AudioFormatBackup.PSObject.Properties) { $script:AudioFormatBackup[$prop.Name] = [string]$prop.Value }
@@ -6552,7 +6566,9 @@ function New-VrProfile {
 # Compiled separately from the other UI helpers, so a problem here can't affect anything else
 $script:DisplaySource = @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 namespace RigSwitchDisplay
 {
     // ---------- Displays: Windows display configuration (CCD) and display modes ----------
@@ -6899,13 +6915,209 @@ namespace RigSwitchDisplay
         }
     }
 
+    // ---------- Window positions: which app windows are open, and on which monitor ----------
+    public class WinInfo
+    {
+        public long Handle; public int Pid; public string Exe = ""; public string Class = ""; public string Title = "";
+        public int State;                                   // 0 normal, 1 maximized, 2 minimized
+        public string Gdi = "";                             // monitor it's on (\\.\DISPLAYn)
+        public int X, Y, W, H;                              // normal (not maximized) rectangle, screen pixels
+        public int WorkX, WorkY, WorkW, WorkH;              // that monitor's work area (without the taskbar)
+    }
+    public class ScreenInfo { public string Gdi = ""; public bool Primary; public int X, Y, W, H, WorkX, WorkY, WorkW, WorkH; }
+
+    public static class WindowPlacer
+    {
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct WINDOWPLACEMENT { public int Length; public int Flags; public int ShowCmd; public POINT MinPos; public POINT MaxPos; public RECT Normal; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct MONITORINFOEX
+        {
+            public int Size; public RECT Monitor; public RECT Work; public uint Flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+        }
+        delegate bool EnumProc(IntPtr h, IntPtr l);
+        delegate bool MonEnumProc(IntPtr mon, IntPtr dc, ref RECT r, IntPtr l);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc fn, IntPtr l);
+        [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc fn, IntPtr l);
+        [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonEnumProc fn, IntPtr l);
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr h, int index);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder sb, int max);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+        [DllImport("user32.dll")] static extern bool SetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int cmd);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr mon, ref MONITORINFOEX mi);
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr h, int flags, StringBuilder sb, ref int size);
+
+        public static string LastError = "";
+
+        // Real pixel positions on every monitor, whatever the scaling (Windows 10 1607 and later)
+        static IntPtr EnterDpi() { try { return SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { return IntPtr.Zero; } }
+        static void LeaveDpi(IntPtr old) { if (old == IntPtr.Zero) return; try { SetThreadDpiAwarenessContext(old); } catch { } }
+
+        static bool MonInfo(IntPtr mon, out MONITORINFOEX mi)
+        {
+            mi = new MONITORINFOEX(); mi.Size = Marshal.SizeOf(typeof(MONITORINFOEX));
+            return mon != IntPtr.Zero && GetMonitorInfoW(mon, ref mi);
+        }
+
+        // Window placement uses "workspace" coordinates, which are offset when the taskbar is at the top or left of the primary monitor
+        static void WorkspaceOffset(out int dx, out int dy)
+        {
+            dx = 0; dy = 0;
+            MONITORINFOEX pm;
+            if (MonInfo(MonitorFromPoint(new POINT(), 1), out pm)) { dx = pm.Work.L - pm.Monitor.L; dy = pm.Work.T - pm.Monitor.T; }
+        }
+
+        static string ExePath(uint pid)
+        {
+            IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h == IntPtr.Zero) return "";
+            try { StringBuilder sb = new StringBuilder(1024); int n = sb.Capacity; return QueryFullProcessImageNameW(h, 0, sb, ref n) ? sb.ToString() : ""; }
+            finally { CloseHandle(h); }
+        }
+
+        // Store apps live inside ApplicationFrameHost: the real app is the child window from another process
+        static uint InnerPid(IntPtr frame, uint framePid)
+        {
+            uint found = 0;
+            EnumChildWindows(frame, delegate(IntPtr c, IntPtr l) { uint p; GetWindowThreadProcessId(c, out p); if (p != framePid) { found = p; return false; } return true; }, IntPtr.Zero);
+            return found;
+        }
+
+        // App windows you'd see on the taskbar (no tool windows, popups, hidden or cloaked windows)
+        public static WinInfo[] List()
+        {
+            List<WinInfo> list = new List<WinInfo>();
+            IntPtr old = EnterDpi();
+            try
+            {
+                uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+                int dx, dy; WorkspaceOffset(out dx, out dy);
+                EnumWindows(delegate(IntPtr h, IntPtr l)
+                {
+                    try
+                    {
+                        if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true;   // GW_OWNER
+                        int ex = GetWindowLong(h, -20);
+                        if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return true;               // tool window
+                        if ((ex & 0x08000000) != 0) return true;                                // no-activate (overlays)
+                        int cloaked = 0;
+                        try { if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true; } catch { }
+                        StringBuilder tb = new StringBuilder(512); GetWindowTextW(h, tb, tb.Capacity);
+                        string title = tb.ToString();
+                        if (title.Length == 0) return true;
+                        StringBuilder cb = new StringBuilder(256); GetClassNameW(h, cb, cb.Capacity);
+                        string cls = cb.ToString();
+                        if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || cls == "Windows.UI.Core.CoreWindow") return true;
+                        uint pid; GetWindowThreadProcessId(h, out pid);
+                        if (pid == self) return true;
+                        if (cls == "ApplicationFrameWindow") { uint inner = InnerPid(h, pid); if (inner != 0) pid = inner; }
+                        WinInfo w = new WinInfo();
+                        w.Handle = h.ToInt64(); w.Pid = (int)pid; w.Exe = ExePath(pid); w.Class = cls; w.Title = title;
+                        WINDOWPLACEMENT wp = new WINDOWPLACEMENT(); wp.Length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+                        GetWindowPlacement(h, ref wp);
+                        RECT r;
+                        if (IsIconic(h) || IsZoomed(h))
+                        {
+                            w.State = IsIconic(h) ? 2 : 1;
+                            r = wp.Normal; r.L += dx; r.R += dx; r.T += dy; r.B += dy;
+                        }
+                        else { w.State = 0; GetWindowRect(h, out r); }
+                        w.X = r.L; w.Y = r.T; w.W = r.R - r.L; w.H = r.B - r.T;
+                        if (w.W < 40 || w.H < 30) return true;
+                        IntPtr mon = (w.State == 2) ? MonitorFromRect(ref r, 2) : MonitorFromWindow(h, 2);   // MONITOR_DEFAULTTONEAREST
+                        MONITORINFOEX mi;
+                        if (MonInfo(mon, out mi))
+                        {
+                            w.Gdi = mi.Device;
+                            w.WorkX = mi.Work.L; w.WorkY = mi.Work.T; w.WorkW = mi.Work.R - mi.Work.L; w.WorkH = mi.Work.B - mi.Work.T;
+                        }
+                        list.Add(w);
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            finally { LeaveDpi(old); }
+            return list.ToArray();
+        }
+
+        public static ScreenInfo[] Screens()
+        {
+            List<ScreenInfo> list = new List<ScreenInfo>();
+            IntPtr old = EnterDpi();
+            try
+            {
+                EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr mon, IntPtr dc, ref RECT rc, IntPtr l)
+                {
+                    MONITORINFOEX mi;
+                    if (MonInfo(mon, out mi))
+                    {
+                        ScreenInfo s = new ScreenInfo();
+                        s.Gdi = mi.Device; s.Primary = (mi.Flags & 1) != 0;
+                        s.X = mi.Monitor.L; s.Y = mi.Monitor.T; s.W = mi.Monitor.R - mi.Monitor.L; s.H = mi.Monitor.B - mi.Monitor.T;
+                        s.WorkX = mi.Work.L; s.WorkY = mi.Work.T; s.WorkW = mi.Work.R - mi.Work.L; s.WorkH = mi.Work.B - mi.Work.T;
+                        list.Add(s);
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            finally { LeaveDpi(old); }
+            return list.ToArray();
+        }
+
+        // Moves one window: x/y/w/h is its normal rectangle in screen pixels; state 0 normal, 1 maximized, 2 minimized.
+        // Asynchronous calls, so a frozen app can't hold RigSwitch up.
+        public static bool Place(long handle, int x, int y, int w, int h, int state)
+        {
+            LastError = "";
+            IntPtr hw = new IntPtr(handle);
+            if (!IsWindow(hw)) { LastError = "The window has closed."; return false; }
+            if (IsHungAppWindow(hw)) { LastError = "The app isn't responding."; return false; }
+            IntPtr old = EnterDpi();
+            try
+            {
+                int dx, dy; WorkspaceOffset(out dx, out dy);
+                WINDOWPLACEMENT wp = new WINDOWPLACEMENT(); wp.Length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+                GetWindowPlacement(hw, ref wp);
+                wp.Flags = 0;
+                wp.Normal.L = x - dx; wp.Normal.T = y - dy; wp.Normal.R = x + w - dx; wp.Normal.B = y + h - dy;
+                if (state == 2) { wp.ShowCmd = 7; return SetWindowPlacement(hw, ref wp); }   // stays minimized, restores to the new spot
+                if (IsIconic(hw) || IsZoomed(hw)) { wp.ShowCmd = 4; SetWindowPlacement(hw, ref wp); }   // back to normal without taking focus
+                SetWindowPos(hw, IntPtr.Zero, x, y, w, h, 0x0004 | 0x0010 | 0x0200 | 0x4000);   // no z-order, no activate, async
+                if (state == 1) ShowWindowAsync(hw, 3);
+                return true;
+            }
+            catch (Exception ex) { LastError = ex.Message; return false; }
+            finally { LeaveDpi(old); }
+        }
+    }
+
 }
 '@
 $script:DisplayOk = $false
 try { [void](Import-CachedType 'Displays' $script:DisplaySource @() 'RigSwitchDisplay.Displays'); $script:DisplayOk = $true }
 catch { $script:DisplayError = $_.Exception.Message; Write-Log "Display control unavailable: $($script:DisplayError)" }
 
-# $script:DisplayLayouts (saved arrangements: Name, Snapshot, Signature, Summary) is created next to the other settings
+# $script:DisplayLayouts (saved arrangements: Name, Snapshot, Signature, Summary, Windows, RestoreWindows, OpenMissing) is created next to the other settings
 
 function Get-Monitors {
     if (-not $script:DisplayOk) { return @() }
@@ -6933,23 +7145,195 @@ function Find-DisplayLayout([string]$Name) {
 function Save-CurrentDisplayLayout([string]$Name) {
     $snap = [RigSwitchDisplay.Displays]::Capture()
     $mons = Get-Monitors
-    $obj = [pscustomobject]@{ Name = $Name; Snapshot = $snap; Signature = (Get-DisplaySignature $mons); Summary = (Get-DisplaySummary $mons) }
     $old = Find-DisplayLayout $Name
-    if ($old) { [void]$script:DisplayLayouts.Remove($old) }
-    [void]$script:DisplayLayouts.Add($obj)
+    $wins = @(Get-LayoutWindows)
+    if ($old) { Copy-WindowChoices @($old.Windows) $wins }
+    $obj = [pscustomobject]@{
+        Name = $Name; Snapshot = $snap; Signature = (Get-DisplaySignature $mons); Summary = (Get-DisplaySummary $mons)
+        Windows = $wins
+        RestoreWindows = $(if ($old) { [bool]$old.RestoreWindows } else { $true })
+        OpenMissing = $(if ($old) { [bool]$old.OpenMissing } else { $false })
+    }
+    if ($old) {
+        $i = $script:DisplayLayouts.IndexOf($old)
+        $script:DisplayLayouts[$i] = $obj
+    } else { [void]$script:DisplayLayouts.Add($obj) }
     Save-Config
-    Write-Log "Display layout '$Name' saved: $($obj.Summary)"
+    Write-Log "Display layout '$Name' saved: $($obj.Summary). $($wins.Count) window(s) remembered."
     return $obj
 }
 
+# ---------- Window positions saved with a layout ----------
+# Background and system windows that are never worth remembering
+$script:WinSkipExe = @('textinputhost.exe', 'searchhost.exe', 'searchapp.exe', 'startmenuexperiencehost.exe', 'shellexperiencehost.exe',
+    'lockapp.exe', 'applicationframehost.exe', 'systemsettingsbroker.exe', 'widgets.exe', 'gamebar.exe', 'nvidia overlay.exe')
+$script:WinStates = @('Normal', 'Maximized', 'Minimized')
+
+# Active monitors by Windows name (\\.\DISPLAYn), which changes as monitors go on and off
+function Get-GdiMonitorMap {
+    $map = @{}
+    foreach ($m in @(Get-Monitors | Where-Object { $_.Active -and $_.Gdi })) { $map[[string]$m.Gdi] = $m }
+    return $map
+}
+
+# Monitor identity that stays the same whichever monitors are on
+function Get-MonitorId($Monitor) {
+    if ($Monitor.DevicePath) { return [string]$Monitor.DevicePath }
+    return [string]$Monitor.Name
+}
+
+# Open app windows and where they sit, relative to the work area of the monitor they're on
+function Get-LayoutWindows {
+    if (-not $script:DisplayOk) { return }
+    $map = Get-GdiMonitorMap
+    $wins = @()
+    try { $wins = @([RigSwitchDisplay.WindowPlacer]::List()) } catch { Write-Log "Reading open windows failed: $($_.Exception.Message)"; return }
+    foreach ($w in $wins) {
+        if (-not $w.Exe) { continue }
+        $app = [System.IO.Path]::GetFileName([string]$w.Exe)
+        if ($script:WinSkipExe -contains $app.ToLower()) { continue }
+        $m = $map[[string]$w.Gdi]
+        if (-not $m) { continue }
+        [pscustomobject]@{
+            Exe = [string]$w.Exe; App = $app; Class = [string]$w.Class; Title = [string]$w.Title
+            Monitor = (Get-MonitorId $m); MonitorName = [string]$m.Name; State = $script:WinStates[$w.State]
+            RelX = $w.X - $w.WorkX; RelY = $w.Y - $w.WorkY; W = $w.W; H = $w.H; WorkW = $w.WorkW; WorkH = $w.WorkH
+            Include = $true
+        }
+    }
+}
+
+# Keeps apps you unticked unticked when the windows are captured again
+function Copy-WindowChoices($From, $To) {
+    $off = @{}
+    foreach ($e in @($From)) { if ($e -and -not $e.Include) { $off["$($e.Exe)|$($e.Class)".ToLower()] = $true } }
+    foreach ($e in @($To)) { if ($off.ContainsKey("$($e.Exe)|$($e.Class)".ToLower())) { $e.Include = $false } }
+}
+
+# Same spot on the same monitor; scaled if that monitor's work area is a different size now
+function Get-WindowTarget($Entry, $Screen) {
+    $sx = if ($Entry.WorkW -gt 0) { $Screen.WorkW / [double]$Entry.WorkW } else { 1.0 }
+    $sy = if ($Entry.WorkH -gt 0) { $Screen.WorkH / [double]$Entry.WorkH } else { 1.0 }
+    $w = [int][Math]::Round($Entry.W * $sx); $h = [int][Math]::Round($Entry.H * $sy)
+    $slack = 16   # windows have invisible borders a few pixels outside what you see
+    $w = [Math]::Max(120, [Math]::Min($w, $Screen.WorkW + $slack)); $h = [Math]::Max(80, [Math]::Min($h, $Screen.WorkH + $slack))
+    $x = $Screen.WorkX + [int][Math]::Round($Entry.RelX * $sx); $y = $Screen.WorkY + [int][Math]::Round($Entry.RelY * $sy)
+    $x = [Math]::Max($Screen.WorkX - $slack, [Math]::Min($x, $Screen.WorkX + $Screen.WorkW + $slack - $w))
+    $y = [Math]::Max($Screen.WorkY - $slack, [Math]::Min($y, $Screen.WorkY + $Screen.WorkH + $slack - $h))
+    return @{ X = $x; Y = $y; W = $w; H = $h }
+}
+
+# One pass: match saved windows to open ones and move what isn't in place. Returns how many moved.
+# $Done (entry index -> $true) collects the ones handled; -PendingOnly skips those.
+function Invoke-WindowPlacement($Layout, [hashtable]$Done, [switch]$PendingOnly) {
+    $entries = @($Layout.Windows | Where-Object { $_ -and $_.Include })
+    if (-not $entries.Count) { return 0 }
+    $screens = @{}
+    foreach ($sc in @([RigSwitchDisplay.WindowPlacer]::Screens())) { $screens[[string]$sc.Gdi] = $sc }
+    $byMon = @{}
+    foreach ($m in @(Get-Monitors | Where-Object { $_.Active -and $_.Gdi })) { if ($screens.ContainsKey([string]$m.Gdi)) { $byMon[(Get-MonitorId $m)] = $screens[[string]$m.Gdi] } }
+    $wins = @([RigSwitchDisplay.WindowPlacer]::List())
+    # Best match first: same app, kind of window and title; then same app and kind; then same app
+    $used = @{}; $match = @{}
+    foreach ($rule in 1..3) {
+        for ($i = 0; $i -lt $entries.Count; $i++) {
+            if ($match.ContainsKey($i)) { continue }
+            $e = $entries[$i]
+            foreach ($w in $wins) {
+                if ($used.ContainsKey($w.Handle) -or $w.Exe -ne $e.Exe) { continue }
+                if ($rule -lt 3 -and $w.Class -ne $e.Class) { continue }
+                if ($rule -lt 2 -and $w.Title -ne $e.Title) { continue }
+                $match[$i] = $w; $used[$w.Handle] = $true
+                break
+            }
+        }
+    }
+    $moved = 0
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        if (-not $match.ContainsKey($i)) { continue }
+        if ($PendingOnly -and $Done.ContainsKey($i)) { continue }
+        $e = $entries[$i]; $w = $match[$i]
+        $sc = $byMon[[string]$e.Monitor]
+        if (-not $sc) { continue }   # that monitor isn't on
+        $t = Get-WindowTarget $e $sc
+        $st = [Math]::Max(0, [Array]::IndexOf($script:WinStates, [string]$e.State))
+        $near = ([Math]::Abs($w.X - $t.X) -le 3) -and ([Math]::Abs($w.Y - $t.Y) -le 3) -and ([Math]::Abs($w.W - $t.W) -le 3) -and ([Math]::Abs($w.H - $t.H) -le 3)
+        if ($w.State -eq $st -and $w.Gdi -eq $sc.Gdi -and ($st -ne 0 -or $near)) { $Done[$i] = $true; continue }
+        if ([RigSwitchDisplay.WindowPlacer]::Place([long]$w.Handle, $t.X, $t.Y, $t.W, $t.H, $st)) { $moved++; $Done[$i] = $true }
+        else { Write-Log "Couldn't move '$($e.Title)' ($($e.App)): $([RigSwitchDisplay.WindowPlacer]::LastError)" 'Debug' }
+    }
+    return $moved
+}
+
+# Opens ticked apps that aren't running at all (one copy each). Started through Explorer,
+# so they run as you rather than with RigSwitch's admin rights.
+function Start-MissingLayoutApps($Layout) {
+    $running = @{}
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) { try { if ($p.Path) { $running[$p.Path.ToLower()] = $true } } catch { } }
+    $n = 0
+    foreach ($exe in @($Layout.Windows | Where-Object { $_ -and $_.Include } | ForEach-Object { [string]$_.Exe } | Sort-Object -Unique)) {
+        if (-not $exe -or $running.ContainsKey($exe.ToLower())) { continue }
+        $app = [System.IO.Path]::GetFileName($exe)
+        if ($app -eq 'explorer.exe' -or $exe -match '\\WindowsApps\\' -or -not (Test-Path -LiteralPath $exe)) { continue }
+        try {
+            Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $exe)
+            $n++
+            Write-Log "Layout '$($Layout.Name)': opened $app."
+        } catch { Write-Log "Layout '$($Layout.Name)': couldn't open $app - $($_.Exception.Message)" }
+    }
+    return $n
+}
+
+# Windows rearranges windows by itself for a few seconds after monitors change, so placing runs in passes:
+# 2 s and 5 s after the switch, then (only for apps that were just opened) at 10, 20 and 35 s
+function Start-WindowRestore($Layout) {
+    if (-not $Layout -or -not $Layout.RestoreWindows) { return }
+    $total = @($Layout.Windows | Where-Object { $_ -and $_.Include }).Count
+    if (-not $total) { return }
+    Stop-WindowRestore
+    $launched = 0
+    if ($Layout.OpenMissing) { $launched = Start-MissingLayoutApps $Layout }
+    $script:WinRestore = @{ Layout = $Layout; Pass = 0; Done = @{}; Total = $total; Launched = $launched; Delays = @(2000, 3000, 5000, 10000, 15000) }
+    $t = New-Object System.Windows.Forms.Timer
+    $t.Interval = 2000
+    $t.Add_Tick({ param($s, $e) Step-WindowRestore })
+    $script:WinRestoreTimer = $t
+    $t.Start()
+}
+
+function Step-WindowRestore {
+    $r = $script:WinRestore; $t = $script:WinRestoreTimer
+    if (-not $r -or -not $t) { return }
+    $t.Stop()
+    $r.Pass++
+    $n = 0
+    try { $n = Invoke-WindowPlacement $r.Layout $r.Done -PendingOnly:($r.Pass -gt 2) } catch { Write-Log "Placing windows failed: $($_.Exception.Message)" }
+    if ($n) { Write-Log "Layout '$($r.Layout.Name)': moved $n window(s) (pass $($r.Pass))." 'Debug' }
+    $more = ($r.Pass -lt 2) -or ($r.Launched -and $r.Pass -lt $r.Delays.Count -and $r.Done.Count -lt $r.Total)
+    if ($more) { $t.Interval = $r.Delays[$r.Pass]; $t.Start(); return }
+    Write-Log "Layout '$($r.Layout.Name)': $($r.Done.Count) of $($r.Total) saved window(s) in place$(if ($r.Done.Count -lt $r.Total) { ' (the rest weren''t open)' })."
+    Stop-WindowRestore
+}
+
+function Stop-WindowRestore {
+    if ($script:WinRestoreTimer) { try { $script:WinRestoreTimer.Stop(); $script:WinRestoreTimer.Dispose() } catch { } }
+    $script:WinRestoreTimer = $null
+    $script:WinRestore = $null
+}
+
 # Applies a saved layout; returns $true when Windows accepted it
-function Invoke-DisplayLayout($Layout, [switch]$Quiet) {
+# -Manual (tray or Displays page): put the windows back even when the monitors are already right
+function Invoke-DisplayLayout($Layout, [switch]$Quiet, [switch]$Manual) {
     if (-not $script:DisplayOk -or -not $Layout) { return $false }
-    if ((Get-DisplaySignature) -eq $Layout.Signature) { if (-not $Quiet) { Write-Log "Display layout '$($Layout.Name)' is already in place." 'Debug' }; return $true }
+    if ((Get-DisplaySignature) -eq $Layout.Signature) {
+        if (-not $Quiet) { Write-Log "Display layout '$($Layout.Name)' is already in place." 'Debug' }
+        if ($Manual) { Start-WindowRestore $Layout }
+        return $true
+    }
     $r = -1
     try { $r = [RigSwitchDisplay.Displays]::Apply([string]$Layout.Snapshot) } catch { Write-Log "Display layout '$($Layout.Name)' failed: $($_.Exception.Message)"; return $false }
     $msg = [RigSwitchDisplay.Displays]::LastError
-    if ($r -eq 0) { Write-Log "Display layout '$($Layout.Name)' applied.$(if ($msg) { " $msg" })"; return $true }
+    if ($r -eq 0) { Write-Log "Display layout '$($Layout.Name)' applied.$(if ($msg) { " $msg" })"; Start-WindowRestore $Layout; return $true }
     Write-Log "Display layout '$($Layout.Name)' not applied: $msg"
     return $false
 }
@@ -6996,6 +7380,7 @@ function Confirm-DisplayChange([string]$Previous, [string]$What) {
     $res = $f.ShowDialog()
     $t.Stop(); $t.Dispose(); $f.Dispose()
     if ($res -ne 'OK' -and $Previous) {
+        Stop-WindowRestore
         try { [void][RigSwitchDisplay.Displays]::Apply($Previous); Write-Log 'Display change reverted.' } catch { }
         return $false
     }
@@ -7099,6 +7484,7 @@ function Fill-DisplayLayouts {
             if ($script:AppSettings.DefaultDisplayLayout -eq $l.Name) { $users = @('(default)') + $users }
             $it = New-Object System.Windows.Forms.ListViewItem([string]$l.Name)
             [void]$it.SubItems.Add($(if ($l.Signature -eq $sig) { 'current' } else { '' }))
+            [void]$it.SubItems.Add((Get-LayoutWindowsText $l))
             [void]$it.SubItems.Add(($users -join ', '))
             [void]$it.SubItems.Add([string]$l.Summary)
             $it.Tag = $l
@@ -7112,6 +7498,98 @@ function Fill-DisplayLayouts {
     $ui.DispSuppress = $true
     $ui.DispDefault.SelectedIndex = [Math]::Max(0, $i)
     $ui.DispSuppress = $false
+}
+
+function Get-LayoutWindowsText($Layout) {
+    $n = @($Layout.Windows | Where-Object { $_ -and $_.Include }).Count
+    if (-not $n) { return 'none' }
+    if (-not $Layout.RestoreWindows) { return "$n (off)" }
+    return "$n$(if ($Layout.OpenMissing) { ' + open apps' })"
+}
+
+function Get-LayoutInfoText($Layout) {
+    $n = @($Layout.Windows | Where-Object { $_ -and $_.Include }).Count
+    $t = "Monitors: $($Layout.Summary)"
+    if ($n -and $Layout.RestoreWindows) { $t += "`nWindows: $n put back$(if ($Layout.OpenMissing) { ', opening apps that aren''t running' })" }
+    return $t
+}
+
+# Windows saved with a layout: review, untick, capture again, try it
+function Show-LayoutWindowsDialog($Layout) {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = "$($script:AppName) - Windows for '$($Layout.Name)'"
+    $f.StartPosition = 'CenterParent'; $f.MinimizeBox = $false; $f.ShowInTaskbar = $false
+    $f.ClientSize = UiSz 880 520; $f.MinimumSize = UiSz 680 400
+    try { $f.Icon = $script:WindowIcon } catch { }
+    $note = New-UiLabel 'Ticked windows go back to these spots when the layout is applied (by a profile, the tray or the Apply button). Windows that aren''t open are skipped, unless RigSwitch opens their app.' 12 10 856 36 'Top,Left,Right'
+    $note.ForeColor = $script:Theme.Muted
+    $lv = New-UiListView 12 50 856 340 @('App', 150, 'Window', 330, 'Monitor', 170, 'Placement', 180) $true
+    $cbMove = New-Object System.Windows.Forms.CheckBox
+    $cbMove.Text = 'Move these windows back when this layout is applied'; $cbMove.Location = UiPt 12 400; $cbMove.Size = UiSz 520 22; $cbMove.Anchor = 'Bottom,Left'
+    $cbOpen = New-Object System.Windows.Forms.CheckBox
+    $cbOpen.Text = 'Also open ticked apps that aren''t running, then place them'; $cbOpen.Location = UiPt 12 424; $cbOpen.Size = UiSz 520 22; $cbOpen.Anchor = 'Bottom,Left'
+    $cbMove.Checked = [bool]$Layout.RestoreWindows; $cbOpen.Checked = [bool]$Layout.OpenMissing
+    $current = ((Get-DisplaySignature) -eq $Layout.Signature)
+    $btnCap = New-UiButton 'Capture open windows again' 12 470 210 30 'Bottom,Left'
+    $btnTest = New-UiButton 'Move windows now' 228 470 150 30 'Bottom,Left'
+    $hint = New-UiLabel $(if ($current) { '' } else { 'Switch to this layout to capture or test windows.' }) 386 476 290 20 'Bottom,Left'
+    $hint.ForeColor = $script:Theme.Muted
+    $btnCap.Enabled = $current; $btnTest.Enabled = $current
+    $ok = New-UiButton 'Save' 682 470 90 30 'Bottom,Right' $true; $ok.DialogResult = 'OK'
+    $cancel = New-UiButton 'Cancel' 778 470 90 30 'Bottom,Right'; $cancel.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($note, $lv, $cbMove, $cbOpen, $btnCap, $btnTest, $hint, $ok, $cancel))
+    $f.AcceptButton = $ok; $f.CancelButton = $cancel
+    $script:WinDlg = @{ List = $lv; Open = $cbOpen; Layout = $Layout; Items = @($Layout.Windows | Where-Object { $_ } | ForEach-Object { $_.PSObject.Copy() }) }
+    Fill-LayoutWindowList
+    $btnCap.Add_Click({
+        $d = $script:WinDlg
+        Sync-LayoutWindowChecks
+        $new = @(Get-LayoutWindows)
+        Copy-WindowChoices $d.Items $new
+        $d.Items = $new
+        Fill-LayoutWindowList
+    })
+    $btnTest.Add_Click({
+        $d = $script:WinDlg
+        Sync-LayoutWindowChecks
+        $tmp = [pscustomobject]@{ Name = $d.Layout.Name; Windows = $d.Items; RestoreWindows = $true; OpenMissing = $d.Open.Checked }
+        Start-WindowRestore $tmp
+    })
+    try { Set-ModernStyle $f } catch { }
+    $res = $f.ShowDialog($script:UI.Form)
+    if ($res -eq 'OK') {
+        Sync-LayoutWindowChecks
+        $Layout | Add-Member -NotePropertyName Windows -NotePropertyValue @($script:WinDlg.Items) -Force
+        $Layout | Add-Member -NotePropertyName RestoreWindows -NotePropertyValue $cbMove.Checked -Force
+        $Layout | Add-Member -NotePropertyName OpenMissing -NotePropertyValue $cbOpen.Checked -Force
+        Save-Config
+        Write-Log "Layout '$($Layout.Name)': $(Get-LayoutWindowsText $Layout) window(s) set to go back."
+    }
+    $f.Dispose()
+    $script:WinDlg = $null
+    return ($res -eq 'OK')
+}
+
+function Sync-LayoutWindowChecks {
+    foreach ($it in $script:WinDlg.List.Items) { $it.Tag.Include = $it.Checked }
+}
+
+function Fill-LayoutWindowList {
+    $d = $script:WinDlg
+    $lv = $d.List
+    $lv.BeginUpdate()
+    try {
+        $lv.Items.Clear()
+        foreach ($e in $d.Items) {
+            $it = New-Object System.Windows.Forms.ListViewItem([string]$e.App)
+            [void]$it.SubItems.Add([string]$e.Title)
+            [void]$it.SubItems.Add([string]$e.MonitorName)
+            [void]$it.SubItems.Add($(if ($e.State -eq 'Normal') { "$($e.W) x $($e.H) at $($e.RelX), $($e.RelY)" } else { [string]$e.State }))
+            $it.Checked = [bool]$e.Include
+            $it.Tag = $e
+            [void]$lv.Items.Add($it)
+        }
+    } finally { $lv.EndUpdate() }
 }
 
 function Get-SelectedDisplayLayout {
@@ -7131,7 +7609,7 @@ function Fill-ProfileDisplay($p) {
     $v = if ($p) { [string]$p.DisplayLayout } else { '' }
     $ui.PDispLayout.SelectedIndex = if (-not $v) { 0 } elseif ($v -eq '(keep)') { 1 } else { [Math]::Max(0, $ui.PDispLayout.Items.IndexOf($v)) }
     $l = if ($v -and $v -ne '(keep)') { Find-DisplayLayout $v } else { $null }
-    $ui.PDispInfo.Text = if ($l) { "Monitors: $($l.Summary)" } elseif (-not $script:DisplayLayouts.Count) { 'No layouts saved yet. Arrange your monitors, then save the layout on the Displays page.' } else { '' }
+    $ui.PDispInfo.Text = if ($l) { Get-LayoutInfoText $l } elseif (-not $script:DisplayLayouts.Count) { 'No layouts saved yet. Arrange your monitors, then save the layout on the Displays page.' } else { '' }
 }
 
 # ---------- XInput and Steam Input awareness ----------
@@ -8659,9 +9137,17 @@ function Fill-DisplayTrayMenu($Parent) {
         $mi.Add_Click({
             param($s, $e)
             $script:DispApplyLayout = $s.Tag
-            Invoke-DisplayChange { if (Invoke-DisplayLayout $script:DispApplyLayout) { 0 } else { -1 } } "Layout '$($s.Tag.Name)' applied."
+            Invoke-DisplayChange { if (Invoke-DisplayLayout $script:DispApplyLayout -Manual) { 0 } else { -1 } } "Layout '$($s.Tag.Name)' applied."
         })
         [void]$Parent.DropDownItems.Add($mi)
+    }
+    $curL = @($script:DisplayLayouts | Where-Object { $_.Signature -eq $sig -and @($_.Windows | Where-Object { $_ -and $_.Include }).Count } | Select-Object -First 1)[0]
+    if ($curL) {
+        $miW = New-Object System.Windows.Forms.ToolStripMenuItem("Put windows back ('$($curL.Name)')")
+        $miW.ToolTipText = 'Moves open windows back to where they were saved for this layout.'
+        $miW.Tag = $curL
+        $miW.Add_Click({ param($s, $e) $l = $s.Tag; $tmp = [pscustomobject]@{ Name = $l.Name; Windows = $l.Windows; RestoreWindows = $true; OpenMissing = $l.OpenMissing }; Start-WindowRestore $tmp })
+        [void]$Parent.DropDownItems.Add($miW)
     }
     [void]$Parent.DropDownItems.Add('-')
 
@@ -12080,7 +12566,8 @@ $script:UiTipText = [ordered]@{
     BtnVrRestart    = 'Closes SteamVR (vrmonitor, vrserver, compositor...) and starts it again: the usual fix when tracking or the headset gets stuck.'
     PerfWinKey      = 'Swallows the left and right Windows keys while the profile is active.'
     PerfPointer     = 'Pointer speed while this profile is active; put back when it ends.'
-    BtnDispSave     = 'Saves the monitors exactly as they are now (on/off, primary, positions, resolution, refresh rate) under a name, for profiles to use.'
+    BtnDispSave     = 'Saves the monitors exactly as they are now (on/off, primary, positions, resolution, refresh rate) under a name, for profiles to use. Open app windows and their spots are saved too.'
+    BtnDispWindows  = 'The app windows saved with the selected layout: untick ones to leave alone, capture them again, and choose whether RigSwitch opens apps that aren''t running.'
     BtnDispApply    = 'Switches the monitors to the selected layout. You get the revert time (bottom right of the monitor list) to keep it, otherwise it goes back.'
     DispRevert      = 'How long you have to click Keep after a manual display change before it goes back by itself. Raise it if you need time to walk to another desk or rig to check the screens (profile switches never ask).'
     DispDefault     = 'The layout used when no profile is active (e.g. your desk monitors), and after a profile ends.'
@@ -12524,20 +13011,21 @@ function Initialize-ManagerWindow {
     $ui.DispRevert.Value = [Math]::Max(5, [Math]::Min(600, [int]$script:AppSettings.DisplayRevertSec))
     $ui.DispNote.ForeColor = $script:Theme.Muted
     $gbL = New-Object System.Windows.Forms.GroupBox
-    $gbL.Text = 'Saved layouts (which monitors are on, primary, positions, resolution and refresh rate)'
+    $gbL.Text = 'Saved layouts (which monitors are on, primary, positions, resolution, refresh rate and where your windows go)'
     $gbL.Location = UiPt 12 314; $gbL.Size = UiSz ($W - 24) ($H - 322); $gbL.Anchor = 'Top,Bottom,Left,Right'
-    $ui.DispLayouts = New-UiListView 12 24 ($W - 48) ($H - 322 - 116) @('Layout', 180, 'Now', 70, 'Used by', 200, 'Monitors', 560)
+    $ui.DispLayouts = New-UiListView 12 24 ($W - 48) ($H - 322 - 116) @('Layout', 180, 'Now', 70, 'Windows', 110, 'Used by', 180, 'Monitors', 470)
     $ui.BtnDispSave = New-UiButton 'Save current layout as...' 12 ($H - 322 - 84) 190 30 'Bottom,Left' $true
     $ui.BtnDispApply = New-UiButton 'Apply' 208 ($H - 322 - 84) 90 30 'Bottom,Left'
     $ui.BtnDispUpdate = New-UiButton 'Update to current' 304 ($H - 322 - 84) 140 30 'Bottom,Left'
     $ui.BtnDispRename = New-UiButton 'Rename' 450 ($H - 322 - 84) 90 30 'Bottom,Left'
     $ui.BtnDispDelete = New-UiButton 'Delete' 546 ($H - 322 - 84) 90 30 'Bottom,Left'
+    $ui.BtnDispWindows = New-UiButton 'Windows...' 642 ($H - 322 - 84) 100 30 'Bottom,Left'
     $ld1 = New-UiLabel 'When no profile is active, use:' 12 ($H - 322 - 42) 200 20 'Bottom,Left'
     $ui.DispDefault = New-Object System.Windows.Forms.ComboBox
     $ui.DispDefault.DropDownStyle = 'DropDownList'; $ui.DispDefault.Location = UiPt 214 ($H - 322 - 45); $ui.DispDefault.Size = UiSz 240 24; $ui.DispDefault.Anchor = 'Bottom,Left'
     $ld2 = New-UiLabel 'Set your monitors up the way you want (here or in Windows), then save the layout. Each profile picks a layout on its Displays page.' 466 ($H - 322 - 46) ($W - 514) 36 'Bottom,Left,Right'
     $ld2.ForeColor = $script:Theme.Muted
-    $gbL.Controls.AddRange(@($ui.DispLayouts, $ui.BtnDispSave, $ui.BtnDispApply, $ui.BtnDispUpdate, $ui.BtnDispRename, $ui.BtnDispDelete, $ld1, $ui.DispDefault, $ld2))
+    $gbL.Controls.AddRange(@($ui.DispLayouts, $ui.BtnDispSave, $ui.BtnDispApply, $ui.BtnDispUpdate, $ui.BtnDispRename, $ui.BtnDispDelete, $ui.BtnDispWindows, $ld1, $ui.DispDefault, $ld2))
     $cDisp.Controls.AddRange(@($ui.DispList, $ui.BtnDispOn, $ui.BtnDispOff, $ui.BtnDispPrimary, $ui.DispMode, $ui.BtnDispMode, $ui.BtnDispRefresh, $ui.BtnDispWin, $ui.DispNote, $ldr, $ui.DispRevert, $gbL))
 
     # ================= Keyboard & Mouse tab =================
@@ -13239,9 +13727,13 @@ function Register-ManagerEvents {
     $ui.BtnDispApply.Add_Click({
         $l = Get-SelectedDisplayLayout; if (-not $l) { return }
         $script:DispApplyLayout = $l
-        Invoke-DisplayChange { if (Invoke-DisplayLayout $script:DispApplyLayout) { 0 } else { -1 } } "Layout '$($l.Name)' applied."
+        Invoke-DisplayChange { if (Invoke-DisplayLayout $script:DispApplyLayout -Manual) { 0 } else { -1 } } "Layout '$($l.Name)' applied."
     })
     $ui.DispLayouts.Add_DoubleClick({ $script:UI.BtnDispApply.PerformClick() })
+    $ui.BtnDispWindows.Add_Click({
+        $l = Get-SelectedDisplayLayout; if (-not $l) { return }
+        if (Show-LayoutWindowsDialog $l) { Fill-DisplayLayouts; $script:UI.StatusText.Text = "Windows for '$($l.Name)' saved." }
+    })
     $ui.BtnDispRename.Add_Click({
         $l = Get-SelectedDisplayLayout; if (-not $l) { return }
         $name = ([string][Microsoft.VisualBasic.Interaction]::InputBox('New name for the layout:', $script:AppName, $l.Name)).Trim()
@@ -13271,7 +13763,7 @@ function Register-ManagerEvents {
     $ui.PDispLayout.Add_SelectedIndexChanged({
         $i = $script:UI.PDispLayout.SelectedIndex
         $l = if ($i -ge 2) { Find-DisplayLayout ([string]$script:UI.PDispLayout.Items[$i]) } else { $null }
-        $script:UI.PDispInfo.Text = if ($l) { "Monitors: $($l.Summary)" } elseif ($i -eq 0) { "Default layout: $(if ($script:AppSettings.DefaultDisplayLayout) { $script:AppSettings.DefaultDisplayLayout } else { 'none - displays stay as they are' })" } else { '' }
+        $script:UI.PDispInfo.Text = if ($l) { Get-LayoutInfoText $l } elseif ($i -eq 0) { "Default layout: $(if ($script:AppSettings.DefaultDisplayLayout) { $script:AppSettings.DefaultDisplayLayout } else { 'none - displays stay as they are' })" } else { '' }
     })
     $ui.BtnPDispOpen.Add_Click({ $script:UI.Tabs.SelectedTab = $script:UI.Tabs.TabPages['Disp'] })
     $ui.BtnPDispSave.Add_Click({

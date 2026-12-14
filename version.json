@@ -1,5 +1,5 @@
 {
-  "version": "8.8.6",
-  "notes": "No self-updater: RigSwitch only checks the version and you update with one pasted command. A newer copy now takes over from the running one automatically.",
-  "sha256": "813bc4b7328df804b599ebb1e824fef647dbd3ebb0696e432a996f5629453f45"
+  "version": "8.8.7",
+  "notes": "Display layouts now remember your open windows and put them back on the right monitors, and can open apps that aren't running.",
+  "sha256": "d2d8aa9b0edd6ed20d6143b6885d922ca70794eac84295eacc6ca55765164100"
 }

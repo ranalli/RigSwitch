@@ -6,7 +6,7 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 **Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude. This tool is designed for me. If you find a use, awesome!
 
-**Current version: 8.8.6**
+**Current version: 8.8.7**
 
 ## Quick Start
 
@@ -27,7 +27,7 @@ You create **profiles** (for example *Space* and *Racing*) and give each one **t
 - **Switch controllers:** enable the controllers it uses and disable the rest, optionally in a fixed order.
 - **Run companion apps:** start apps such as JoyToKey or SimHub with the game, and close apps that get in the way.
 - **Set audio:** pick the default speakers and microphone, and mirror sound to extra devices.
-- **Set displays:** switch to a saved monitor layout.
+- **Set displays:** switch to a saved monitor layout and put your app windows back where they belong.
 - **Use mic hotkeys:** push-to-talk, push-to-mute or toggle.
 - **Change performance and input:** power plan, USB power saving, process priority, pointer speed, Windows key blocking and more.
 
@@ -72,6 +72,7 @@ Push-to-talk, push-to-mute or toggle on any keyboard key, mouse button or combin
 
 - **Monitor controls:** turn monitors on or off, set the primary monitor, and change the resolution and refresh rate.
 - **Layouts:** save layouts (for example *Desk* and *Triples*), pick the one used when no profile is active, and let each profile switch to its own.
+- **Window positions:** a layout also remembers which app windows were open, which monitor each was on, where it sat and whether it was maximized. Switching to the layout moves them back. Under **Windows...** you can untick apps to leave alone, capture the windows again, and have RigSwitch open ticked apps that aren't running. Apps are opened as you, not as administrator. Games in exclusive fullscreen pick their own monitor, so leave those unticked.
 - **Safety net:** every manual change asks you to keep it and goes back by itself if you don't answer. The wait is adjustable, for walking between rigs.
 - **Tray menu:** the same controls are under **Displays** in the tray menu.
 
@@ -114,7 +115,7 @@ Light and dark mode (toggle in the header, or **Match Windows** in Settings), to
 | **Open RigSwitch...** | Opens the window (or double-click the icon). |
 | **Enable '*profile*' Profile (Manual)** | Turns a profile on by hand (or off again), whatever is running. |
 | **+ Create New Profile... / Manage Profiles** | Create a profile, or set a profile's controllers, audio devices and mic hotkeys straight from the tray. |
-| **Displays** | Apply a saved layout, turn monitors on or off, choose the primary monitor and set the default layout. |
+| **Displays** | Apply a saved layout, put windows back for the current layout, turn monitors on or off, choose the primary monitor and set the default layout. |
 | **Pause / Settings / Exit** | Pause profile switching, open Settings, or close RigSwitch (your defaults are restored). |
 
 ## Safety and transparency
@@ -126,6 +127,7 @@ RigSwitch is a single, readable PowerShell script with no installer, no bundled 
 - **Compiled helpers:** C# written inside the script for audio, controller input, displays and dark mode. Windows compiles them on your PC, and the cached copies are hash-checked before every load.
 - **Reversible changes:** system changes only happen when you apply them, and are backed up and reversible.
 - **Network:** the only connection reads `version.json` from this repository to tell you about new versions. RigSwitch never downloads or runs code itself.
+- **VirusTotal:** this version has no self-updater, which two engines flagged in earlier versions. Scan results will be listed here.
 - **Check it yourself:** read the script, compare `Get-FileHash "$env:LOCALAPPDATA\RigSwitch\RigSwitch.ps1" -Algorithm SHA256` with the hash in `version.json`, or scan the file yourself.
 
 ## Files and requirements
