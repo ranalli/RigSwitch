@@ -1,5 +1,5 @@
 {
   "version": "8.9.3",
-  "notes": "Update now: RigSwitch opens PowerShell with the update command ready, so updating is one press of Enter.",
+  "notes": "New: from this version on, updates open PowerShell with the update command ready, so you only press Enter. (To get this version, use the update command one last time.)",
   "sha256": "2bee46e924c25a1c5a1e9035852def68fc71f2c120eacc0eb4a59e5963d283eb"
 }
