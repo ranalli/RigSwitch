@@ -1,5 +1,5 @@
 {
-  "version": "8.9.4",
-  "notes": "Tray menu: Move windows now puts the current layout's saved windows back in place.",
-  "sha256": "8a5ab3e67c9390a9de4770542f1e6df8d4725e97e4d0f0ba975849512b7a497e"
+  "version": "9.0.0",
+  "notes": "New per-profile options on the Performance page: digital vibrance, which CPU cores the game uses, and lower priority for background apps (Chrome, Edge, Firefox, Discord, Spotify, OneDrive).",
+  "sha256": "14ccdd2055579b106339a5b24c8db0ecb389589bf8e5bfc4e7f58c83614c264d"
 }

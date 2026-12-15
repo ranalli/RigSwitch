@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.9.4'
+$script:AppVersion  = '9.0.0'
 $script:AppName     = 'RigSwitch'
 # Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
 $script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
@@ -3655,6 +3655,9 @@ $script:AppSettings = [pscustomobject]@{
 # ---------- Profile model ----------
 # Per-profile performance options (applied while the profile is active, reverted when it ends)
 $script:PriorityChoices = @('Default', 'Normal', 'AboveNormal', 'High')
+$script:BackgroundPriorityChoices = @('BelowNormal', 'Idle')
+# Background apps lowered by default (process names; wildcards like discord* work too)
+$script:DefaultBackgroundApps = @('chrome', 'msedge', 'firefox', 'discord', 'spotify', 'onedrive')
 
 function New-PerfSettings {
     return [pscustomobject]@{
@@ -3672,6 +3675,12 @@ function New-PerfSettings {
         KeyRate           = -1      # 0-31, -1 = don't change
         BlockWinKey       = $false  # Windows keys do nothing while active
         AccessKeysOff     = $false  # Sticky/Filter/Toggle Keys shortcuts off while active
+        VibranceOn        = $false  # digital vibrance (NVIDIA; saturation on a dedicated AMD card) while active
+        VibranceLevel     = 100     # 0-100 % of the driver's range
+        DisabledCores     = @()     # logical cores the trigger programs must not use (CPU affinity)
+        LowerBackground   = $false  # lower the priority of the background apps below while active
+        BackgroundApps    = @($script:DefaultBackgroundApps)
+        BackgroundPriority = 'BelowNormal'
     }
 }
 
@@ -3692,6 +3701,12 @@ function ConvertTo-PerfSettings($Raw) {
     if ($null -ne $Raw.KeyRate) { $s.KeyRate = [Math]::Max(-1, [Math]::Min(31, [int]$Raw.KeyRate)) }
     $s.BlockWinKey = [bool]$Raw.BlockWinKey
     $s.AccessKeysOff = [bool]$Raw.AccessKeysOff
+    $s.VibranceOn = [bool]$Raw.VibranceOn
+    if ($null -ne $Raw.VibranceLevel) { $s.VibranceLevel = [Math]::Max(0, [Math]::Min(100, [int]$Raw.VibranceLevel)) }
+    $s.DisabledCores = [int[]]@(@($Raw.DisabledCores) | Where-Object { $null -ne $_ -and "$_" -ne '' } | ForEach-Object { [int]$_ } | Where-Object { $_ -ge 0 -and $_ -lt 64 } | Sort-Object -Unique)
+    $s.LowerBackground = [bool]$Raw.LowerBackground
+    if ($null -ne $Raw.BackgroundApps) { $s.BackgroundApps = @(@($Raw.BackgroundApps) | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) }
+    if ($script:BackgroundPriorityChoices -contains [string]$Raw.BackgroundPriority) { $s.BackgroundPriority = [string]$Raw.BackgroundPriority }
     return $s
 }
 
@@ -3936,6 +3951,9 @@ function Get-SectionSummary($S, [string]$Section) {
             if ([int]$f.KeyDelay -ge 0 -or [int]$f.KeyRate -ge 0) { $o += 'key repeat' }
             if ($f.BlockWinKey) { $o += 'Windows keys blocked' }
             if ($f.AccessKeysOff) { $o += 'Sticky Keys shortcuts off' }
+            if ($f.VibranceOn) { $o += "digital vibrance $($f.VibranceLevel)%" }
+            if (@($f.DisabledCores).Count) { $o += "game kept off core(s) $(Format-CoreList ([int[]]@($f.DisabledCores)))" }
+            if ($f.LowerBackground) { $o += "$(@($f.BackgroundApps).Count) background app(s) at $(Get-PriorityText $f.BackgroundPriority) priority" }
             $txt = if ($o.Count) { 'While active: ' + ($o -join ', ') + '.' } else { 'Nothing is changed.' }
         }
     }
@@ -5664,6 +5682,7 @@ function Set-MouseAccel([int[]]$Values) {
 
 # Puts back everything the previous profile changed (also used at startup after a crash)
 function Restore-PerfState {
+    Restore-ProcessTweaks
     $st = $script:PerfState
     if (-not $st) { return }
     try {
@@ -5686,6 +5705,7 @@ function Restore-PerfState {
             if (@('PointerPrev', 'ScrollPrev', 'KeyDelayPrev', 'KeyRatePrev', 'AccessPrev') | Where-Object { $st.PSObject.Properties[$_] -and $null -ne $st.$_ }) { Write-Log 'Keyboard and mouse settings restored.' }
         }
         if ($st.PSObject.Properties['WinKey'] -and $st.WinKey) { try { [RigSwitchUi.WinKeyBlocker]::Stop(); Write-Log 'Windows key unblocked.' } catch { } }
+        if ($st.PSObject.Properties['Vibrance'] -and $st.Vibrance) { [void](Set-GpuVibrance 0 -Stock) }
         if ($st.RestartClosed) {
             foreach ($path in @($st.Closed)) {
                 if (-not $path -or -not (Test-Path -LiteralPath $path)) { continue }
@@ -5708,7 +5728,7 @@ function Apply-PerfForProfile($ProfileObj) {
     if (-not $ProfileObj -or -not $ProfileObj.Perf) { return }
     $perf = $ProfileObj.Perf
     $st = [pscustomobject]@{ PowerPrev = $null; UsbScheme = $null; UsbAc = $null; UsbDc = $null; MousePrev = $null; Closed = @(); RestartClosed = [bool]$perf.RestartClosedApps
-        PointerPrev = $null; ScrollPrev = $null; KeyDelayPrev = $null; KeyRatePrev = $null; AccessPrev = $null; WinKey = $false }
+        PointerPrev = $null; ScrollPrev = $null; KeyDelayPrev = $null; KeyRatePrev = $null; AccessPrev = $null; WinKey = $false; Vibrance = $false }
     $changed = $false
 
     if ($perf.PowerPlan) {
@@ -5751,6 +5771,9 @@ function Apply-PerfForProfile($ProfileObj) {
     if ($perf.BlockWinKey -and $script:DarkUiOk) {
         try { [RigSwitchUi.WinKeyBlocker]::Start(); $st.WinKey = $true; $changed = $true; Write-Log "Windows key blocked while '$($ProfileObj.Name)' is active." } catch { Write-Log "Couldn't block the Windows key: $($_.Exception.Message)" }
     }
+    if ($perf.VibranceOn) {
+        if (Set-GpuVibrance ([int]$perf.VibranceLevel)) { $st.Vibrance = $true; $changed = $true }
+    }
     if ($perf.FlushDns) {
         try { Clear-DnsClientCache -ErrorAction Stop; Write-Log 'DNS cache flushed.' }
         catch { & ipconfig.exe /flushdns | Out-Null; Write-Log 'DNS cache flushed (ipconfig).' }
@@ -5778,11 +5801,17 @@ function Apply-PerfForProfile($ProfileObj) {
     }
 }
 
-# Raises / lowers the priority of the active profile's trigger processes (each process once)
+# Raises / lowers the priority of the active profile's trigger processes (each process once),
+# keeps them off the chosen cores, and lowers the priority of background apps
 $script:PrioritySet = @{}
+$script:AffinityOrig = @{}   # PID -> original affinity mask (trigger programs)
+$script:BgPrioOrig = @{}     # PID -> original priority ($null = left alone) (background apps)
 function Update-TriggerPriority {
     $prof = $script:Profiles | Where-Object { $_.Name -eq $script:ActiveProfileName } | Select-Object -First 1
-    if (-not $prof -or -not $prof.Perf -or $prof.Perf.TriggerPriority -eq 'Default') { return }
+    if (-not $prof -or -not $prof.Perf) { return }
+    try { Update-TriggerAffinity $prof } catch { Write-Log "Core affinity failed: $($_.Exception.Message)" }
+    try { Update-BackgroundPriority $prof } catch { Write-Log "Lowering background apps failed: $($_.Exception.Message)" }
+    if ($prof.Perf.TriggerPriority -eq 'Default') { return }
     $names = Get-ProcessNamesFromPaths $prof.TriggerExes
     foreach ($n in $names) {
         foreach ($proc in @(Get-Process -Name $n -ErrorAction SilentlyContinue)) {
@@ -5796,6 +5825,155 @@ function Update-TriggerPriority {
             $script:PrioritySet[$proc.Id] = $true
         }
     }
+}
+
+# "0, 2-3" for a list of cores ('-' when empty)
+function Format-CoreList([int[]]$Cores) {
+    $c = @($Cores | Where-Object { $null -ne $_ } | Sort-Object -Unique)
+    if ($c.Count -eq 0) { return '-' }
+    $parts = @(); $start = $c[0]; $prev = $c[0]
+    for ($i = 1; $i -le $c.Count; $i++) {
+        if ($i -lt $c.Count -and $c[$i] -eq ($prev + 1)) { $prev = $c[$i]; continue }
+        $parts += $(if ($start -eq $prev) { "$start" } else { "$start-$prev" })
+        if ($i -lt $c.Count) { $start = $c[$i]; $prev = $c[$i] }
+    }
+    return ($parts -join ', ')
+}
+
+function Get-PriorityText([string]$Priority) {
+    switch ($Priority) { 'BelowNormal' { 'below normal' } 'AboveNormal' { 'above normal' } default { $Priority.ToLower() } }
+}
+
+# Affinity mask with every logical core except the ones listed (0 = nothing left, don't apply)
+function Get-AffinityMask([int[]]$DisabledCores) {
+    $n = [Math]::Min([Environment]::ProcessorCount, 64)
+    $all = if ($n -ge 64) { -1L } else { (1L -shl $n) - 1L }
+    $off = 0L
+    foreach ($c in @($DisabledCores)) { if ($null -ne $c -and $c -ge 0 -and $c -lt $n) { $off = $off -bor (1L -shl $c) } }
+    return ($all -band (-bnot $off))
+}
+
+# Keeps the trigger programs off the profile's chosen cores (each process once; put back when the profile ends)
+function Update-TriggerAffinity($Prof) {
+    $cores = @($Prof.Perf.DisabledCores)
+    if (-not $cores.Count -or [Environment]::ProcessorCount -le 1) { return }
+    $mask = Get-AffinityMask ([int[]]$cores)
+    if ($mask -eq 0L) { return }
+    foreach ($n in (Get-ProcessNamesFromPaths $Prof.TriggerExes)) {
+        foreach ($proc in @(Get-Process -Name $n -ErrorAction SilentlyContinue)) {
+            if ($script:AffinityOrig.ContainsKey($proc.Id)) { continue }
+            try {
+                $orig = $proc.ProcessorAffinity.ToInt64()
+                $script:AffinityOrig[$proc.Id] = $orig
+                if ($orig -ne $mask) {
+                    $proc.ProcessorAffinity = [IntPtr]$mask
+                    Write-Log "Kept $($proc.ProcessName) (PID $($proc.Id)) off core(s) $(Format-CoreList ([int[]]$cores))."
+                }
+            } catch {
+                $script:AffinityOrig[$proc.Id] = $null
+                Write-LogOnce "aff-$($proc.Id)" "Couldn't change the cores of $($proc.ProcessName) (PID $($proc.Id)): $($_.Exception.Message)"
+            }
+        }
+    }
+}
+
+# Lowers the priority of background apps (browsers, chat, sync...) while the profile is active.
+# Only ever lowers: something already at that level or lower is left alone. The trigger programs are never touched.
+$script:PriorityRank = @{ Idle = 0; BelowNormal = 1; Normal = 2; AboveNormal = 3; High = 4; RealTime = 5 }
+function Update-BackgroundPriority($Prof) {
+    if (-not $Prof.Perf.LowerBackground) { return }
+    $patterns = @(@($Prof.Perf.BackgroundApps) | ForEach-Object { ([string]$_).Trim() -replace '\.exe$', '' } | Where-Object { $_ })
+    if (-not $patterns.Count) { return }
+    $target = [string]$Prof.Perf.BackgroundPriority
+    $games = @(Get-ProcessNamesFromPaths $Prof.TriggerExes)
+    $lowered = @{}
+    foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue)) {
+        if ($script:BgPrioOrig.ContainsKey($proc.Id)) { continue }
+        $name = $proc.ProcessName
+        $hit = $false
+        foreach ($pt in $patterns) { if ($name -like $pt) { $hit = $true; break } }
+        if (-not $hit -or $games -contains $name) { continue }
+        try {
+            $cur = [string]$proc.PriorityClass
+            if ($script:PriorityRank[$cur] -gt $script:PriorityRank[$target]) {
+                $proc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]$target
+                $script:BgPrioOrig[$proc.Id] = $cur
+                $lowered[$name] = 1 + [int]$lowered[$name]
+            } else { $script:BgPrioOrig[$proc.Id] = $null }
+        } catch {
+            $script:BgPrioOrig[$proc.Id] = $null
+            Write-LogOnce "bgprio-$($proc.Id)" "Couldn't lower $name (PID $($proc.Id)): $($_.Exception.Message)"
+        }
+    }
+    if ($lowered.Count) {
+        Write-Log "Lowered to $(Get-PriorityText $target) priority: $((@($lowered.Keys | Sort-Object | ForEach-Object { "$_ ($($lowered[$_]))" })) -join ', ')."
+    }
+}
+
+# Puts background apps' priority and the trigger programs' cores back
+function Restore-ProcessTweaks {
+    $n = 0
+    foreach ($id in @($script:BgPrioOrig.Keys)) {
+        $orig = $script:BgPrioOrig[$id]
+        if (-not $orig) { continue }
+        try { $p = Get-Process -Id $id -ErrorAction Stop; $p.PriorityClass = [System.Diagnostics.ProcessPriorityClass]$orig; $n++ } catch { }
+    }
+    if ($n) { Write-Log "Background apps back to their normal priority ($n process(es))." }
+    $m = 0
+    foreach ($id in @($script:AffinityOrig.Keys)) {
+        $orig = $script:AffinityOrig[$id]
+        if ($null -eq $orig) { continue }
+        try { $p = Get-Process -Id $id -ErrorAction Stop; $p.ProcessorAffinity = [IntPtr][long]$orig; $m++ } catch { }
+    }
+    if ($m) { Write-Log "All cores given back to $m process(es)." }
+    $script:BgPrioOrig = @{}
+    $script:AffinityOrig = @{}
+}
+
+# Ticked cores = the game may use them. Returns the cores to keep it off, or $null when cancelled.
+function Show-CoresDialog([int[]]$DisabledCores) {
+    $count = [Math]::Min([Environment]::ProcessorCount, 64)
+    $perRow = if ($count -gt 16) { 8 } else { 4 }
+    $cellW = 92
+    $rows = [int][Math]::Ceiling($count / $perRow)
+    $w = [Math]::Max(420, 32 + $perRow * $cellW)
+    $yb = 64 + $rows * 28 + 10
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = "$($script:AppName) - Cores for the game"
+    $f.FormBorderStyle = 'FixedDialog'; $f.MinimizeBox = $false; $f.MaximizeBox = $false; $f.ShowInTaskbar = $false
+    $f.StartPosition = 'CenterParent'; $f.ClientSize = UiSz $w ($yb + 48)
+    try { $f.Icon = $script:WindowIcon } catch { }
+    $lbl = New-UiLabel "Ticked cores can be used by this profile's trigger programs; unticked ones are kept free for everything else (CPU affinity). With SMT/Hyper-Threading, cores 0 and 1 share the first physical core." 16 10 ($w - 32) 48
+    $f.Controls.Add($lbl)
+    $boxes = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $count; $i++) {
+        $cb = New-Object System.Windows.Forms.CheckBox
+        $cb.Text = "Core $i"; $cb.Size = UiSz ($cellW - 6) 22
+        $cb.Location = UiPt (16 + ($i % $perRow) * $cellW) (64 + [int][Math]::Floor($i / $perRow) * 28)
+        $cb.Checked = (@($DisabledCores) -notcontains $i)
+        $f.Controls.Add($cb); [void]$boxes.Add($cb)
+    }
+    $btnAll = New-UiButton 'Use all cores' 16 $yb 130 30
+    $btnAll.Tag = $boxes
+    $btnAll.Add_Click({ param($s, $e) foreach ($b in $s.Tag) { $b.Checked = $true } })
+    $ok = New-UiButton 'OK' ($w - 196) $yb 86 30 'Top,Left' $true; $ok.DialogResult = 'OK'
+    $cancel = New-UiButton 'Cancel' ($w - 102) $yb 86 30; $cancel.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($btnAll, $ok, $cancel))
+    $f.AcceptButton = $ok; $f.CancelButton = $cancel
+    try { Set-ModernStyle $f } catch { }
+    $result = $null
+    while ($f.ShowDialog($script:UI.Form) -eq 'OK') {
+        $off = @(for ($i = 0; $i -lt $boxes.Count; $i++) { if (-not $boxes[$i].Checked) { $i } })
+        if ($off.Count -ge $boxes.Count) {
+            [void][System.Windows.Forms.MessageBox]::Show('Leave at least one core ticked.', $script:AppName)
+            continue
+        }
+        $result = [int[]]$off
+        break
+    }
+    $f.Dispose()
+    if ($null -eq $result) { return $null }
+    return ,$result
 }
 
 # Disables the profile's controllers, then re-enables them one at a time in the profile's order.
@@ -7356,6 +7534,304 @@ $script:DisplayOk = $false
 try { [void](Import-CachedType 'Displays' $script:DisplaySource @() 'RigSwitchDisplay.Displays'); $script:DisplayOk = $true }
 catch { $script:DisplayError = $_.Exception.Message; Write-Log "Display control unavailable: $($script:DisplayError)" }
 
+# ---------- Digital vibrance: NVIDIA (NvAPI) and dedicated AMD cards (ADL saturation) ----------
+# Compiled on its own, so a problem here can't affect anything else. Integrated graphics are left alone.
+$script:GpuSource = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+namespace RigSwitchGpu
+{
+    public static class NvVibrance
+    {
+        [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
+        static extern IntPtr QueryInterface(uint id);
+
+        [StructLayout(LayoutKind.Sequential)] public struct DvcInfoEx { public uint version; public int currentLevel; public int minLevel; public int maxLevel; public int defaultLevel; }
+        [StructLayout(LayoutKind.Sequential)] public struct DvcInfo { public uint version; public int currentLevel; public int minLevel; public int maxLevel; }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int InitializeD();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int GetErrorMessageD(int nr, StringBuilder desc);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int EnumPhysicalGpusD([In, Out] IntPtr[] gpus, ref uint count);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int GpuFullNameD(IntPtr gpu, StringBuilder name);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int EnumDisplayD(uint index, ref IntPtr handle);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int GpusFromDisplayD(IntPtr display, [In, Out] IntPtr[] gpus, ref uint count);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int GetOutputIdD(IntPtr handle, ref uint outputId);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int GetDvcExD(IntPtr handle, uint outputId, ref DvcInfoEx info);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int SetDvcExD(IntPtr handle, uint outputId, ref DvcInfoEx info);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int GetDvcD(IntPtr handle, uint outputId, ref DvcInfo info);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int SetDvcD(IntPtr handle, uint outputId, int level);
+
+        static InitializeD _init; static GetErrorMessageD _errMsg; static EnumPhysicalGpusD _enumGpus; static GpuFullNameD _gpuName;
+        static EnumDisplayD _enumDisp; static GpusFromDisplayD _gpusFromDisp; static GetOutputIdD _outId;
+        static GetDvcExD _getEx; static SetDvcExD _setEx; static GetDvcD _getLegacy; static SetDvcD _setLegacy;
+        static bool _ready;
+
+        static T Load<T>(uint id) where T : class
+        {
+            IntPtr p = QueryInterface(id);
+            if (p == IntPtr.Zero) return null;
+            return Marshal.GetDelegateForFunctionPointer(p, typeof(T)) as T;
+        }
+
+        static string ErrStr(int code)
+        {
+            if (_errMsg != null) { StringBuilder sb = new StringBuilder(64); if (_errMsg(code, sb) == 0 && sb.Length > 0) return code + " - " + sb.ToString(); }
+            return code.ToString();
+        }
+
+        static string EnsureInit()
+        {
+            if (_ready) return null;
+            try
+            {
+                _init = Load<InitializeD>(0x0150E828); _errMsg = Load<GetErrorMessageD>(0x6C2D048C);
+                _enumGpus = Load<EnumPhysicalGpusD>(0xE5AC921F); _gpuName = Load<GpuFullNameD>(0xCEEE8E9F);
+                _enumDisp = Load<EnumDisplayD>(0x9ABDD40D); _gpusFromDisp = Load<GpusFromDisplayD>(0x34EF9506);
+                _outId = Load<GetOutputIdD>(0xD995937E);
+                _getEx = Load<GetDvcExD>(0x0E45002D); _setEx = Load<SetDvcExD>(0x4A82C2B1);
+                _getLegacy = Load<GetDvcD>(0x4085DE45); _setLegacy = Load<SetDvcD>(0x172409B4);
+                if (_init == null || _enumGpus == null || _gpuName == null || _enumDisp == null || _gpusFromDisp == null || _outId == null || (_getEx == null && _getLegacy == null))
+                    return "NvAPI functions not found";
+                int r = _init();
+                if (r != 0) return "NvAPI_Initialize failed (" + ErrStr(r) + ")";
+                _ready = true;
+                return null;
+            }
+            catch (DllNotFoundException) { return "No NVIDIA driver (nvapi64.dll)"; }
+            catch (Exception ex) { return "NvAPI unavailable: " + ex.Message; }
+        }
+
+        public static bool Available { get { return EnsureInit() == null; } }
+
+        // 0-100 % mapped onto the driver's own range (Ex API 0-100, legacy 0-63)
+        static int Scale(int percent, int min, int max)
+        {
+            int p = Math.Max(0, Math.Min(100, percent));
+            return min + (int)Math.Round((max - min) * (p / 100.0));
+        }
+
+        static string GpuName(IntPtr gpu) { StringBuilder sb = new StringBuilder(64); return _gpuName(gpu, sb) == 0 ? sb.ToString() : "NVIDIA GPU"; }
+
+        // stock = the driver's default level. Only displays driven by an NVIDIA GPU are touched.
+        public static string Apply(int percent, bool stock)
+        {
+            string err = EnsureInit();
+            if (err != null) return err;
+            IntPtr[] gpus = new IntPtr[64]; uint gpuCount = 0;
+            int r = _enumGpus(gpus, ref gpuCount);
+            if (r != 0 || gpuCount == 0) return "No NVIDIA GPU found (" + ErrStr(r) + ")";
+            StringBuilder sb = new StringBuilder();
+            int applied = 0;
+            for (uint i = 0; i < 16; i++)
+            {
+                IntPtr h = IntPtr.Zero;
+                r = _enumDisp(i, ref h);
+                if (r != 0) break;
+                IntPtr[] owners = new IntPtr[64]; uint ownerCount = 0;
+                r = _gpusFromDisp(h, owners, ref ownerCount);
+                if (r != 0 || ownerCount == 0) continue;
+                uint outId = 0;
+                r = _outId(h, ref outId);
+                if (r != 0) { sb.Append("display " + i + ": no output id; "); continue; }
+                if (_getEx != null && _setEx != null)
+                {
+                    DvcInfoEx info = new DvcInfoEx();
+                    info.version = (uint)(Marshal.SizeOf(typeof(DvcInfoEx)) | (1 << 16));
+                    if (_getEx(h, outId, ref info) == 0)
+                    {
+                        int level = stock ? info.defaultLevel : Scale(percent, info.minLevel, info.maxLevel);
+                        info.currentLevel = level;
+                        if (_setEx(h, outId, ref info) == 0) { sb.Append("display " + i + " -> " + level + "; "); applied++; continue; }
+                    }
+                }
+                if (_getLegacy != null && _setLegacy != null)
+                {
+                    DvcInfo info = new DvcInfo();
+                    info.version = (uint)(Marshal.SizeOf(typeof(DvcInfo)) | (1 << 16));
+                    int rl = _getLegacy(h, outId, ref info);
+                    if (rl == 0)
+                    {
+                        int level = stock ? (info.minLevel + info.maxLevel) / 2 : Scale(percent, info.minLevel, info.maxLevel);
+                        rl = _setLegacy(h, outId, level);
+                        if (rl == 0) { sb.Append("display " + i + " -> " + level + " (legacy); "); applied++; continue; }
+                    }
+                    sb.Append("display " + i + ": failed (" + ErrStr(rl) + "); ");
+                }
+            }
+            if (applied == 0) sb.Append("no NVIDIA display was changed");
+            return GpuName(gpus[0]) + ": " + sb.ToString().Trim();
+        }
+    }
+
+    public class AmdDisplayInfo { public int Adapter; public int Display; public int Min; public int Max; public int Def; public int Orig; public bool Boosted; }
+
+    public static class AmdVibrance
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate IntPtr AdlAlloc(int size);
+        [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Main_Control_Create(AdlAlloc cb, int enumConnected);
+        [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Adapter_NumberOfAdapters_Get(out int count);
+        [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Adapter_AdapterInfo_Get(IntPtr info, int size);
+        [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Adapter_ASICFamilyType_Get(int adapter, out int types, out int valids);
+        [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Display_DisplayInfo_Get(int adapter, ref int count, out IntPtr info, int forceDetect);
+        [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Display_Color_Get(int adapter, int display, int colorType, out int cur, out int def, out int min, out int max, out int step);
+        [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)] static extern int ADL_Display_Color_Set(int adapter, int display, int colorType, int value);
+
+        const int SATURATION = 4;
+        const int ADAPTERINFO_SIZE = 1572;
+        const int DISPLAYINFO_SIZE = 552;
+        static AdlAlloc _alloc = new AdlAlloc(Alloc);
+        static IntPtr Alloc(int size) { return Marshal.AllocCoTaskMem(size); }
+        static List<AmdDisplayInfo> _displays = new List<AmdDisplayInfo>();
+        static bool _detected;
+        public static string GpuName = "";
+        public static string Status = "";
+        public static bool Available { get { return _displays.Count > 0; } }
+
+        static bool NameLooksDiscrete(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string n = name.ToLowerInvariant();
+            if (Regex.IsMatch(n, @"\brx\s?\d")) return true;
+            if (n.Contains("radeon pro") || n.Contains("radeon vii") || n.Contains("frontier")) return true;
+            return Regex.IsMatch(n, @"\br[579]\s?\d{3}");
+        }
+
+        static bool IsDiscrete(int adapter, string name)
+        {
+            try
+            {
+                int types, valids;
+                if (ADL_Adapter_ASICFamilyType_Get(adapter, out types, out valids) == 0 && (valids & 3) != 0)
+                {
+                    if ((types & 2) != 0) return false;
+                    if ((types & 1) != 0) return true;
+                }
+            }
+            catch (Exception) { }
+            return NameLooksDiscrete(name);
+        }
+
+        // Displays driven by a DEDICATED Radeon card (integrated Radeon graphics are ignored). Runs once.
+        public static string Detect()
+        {
+            if (_detected) return Status;
+            _detected = true;
+            try
+            {
+                if (ADL_Main_Control_Create(_alloc, 1) != 0) { Status = "ADL could not start"; return Status; }
+                int n;
+                if (ADL_Adapter_NumberOfAdapters_Get(out n) != 0 || n < 1) { Status = "No AMD adapters"; return Status; }
+                int total = ADAPTERINFO_SIZE * n;
+                IntPtr buf = Marshal.AllocCoTaskMem(total);
+                try
+                {
+                    Marshal.Copy(new byte[total], 0, buf, total);
+                    if (ADL_Adapter_AdapterInfo_Get(buf, total) != 0) { Status = "ADL adapter list failed"; return Status; }
+                    Dictionary<int, bool> seen = new Dictionary<int, bool>();
+                    for (int i = 0; i < n; i++)
+                    {
+                        IntPtr p = IntPtr.Add(buf, i * ADAPTERINFO_SIZE);
+                        int idx = Marshal.ReadInt32(p, 4);
+                        int vendor = Marshal.ReadInt32(p, 276);
+                        int present = Marshal.ReadInt32(p, 792);
+                        if ((vendor != 1002 && vendor != 0x1002) || present != 1) continue;
+                        string name = Marshal.PtrToStringAnsi(IntPtr.Add(p, 280));
+                        if (!IsDiscrete(idx, name)) continue;
+                        int num = 0; IntPtr di;
+                        if (ADL_Display_DisplayInfo_Get(idx, ref num, out di, 0) != 0 || di == IntPtr.Zero) continue;
+                        try
+                        {
+                            for (int d = 0; d < num; d++)
+                            {
+                                IntPtr q = IntPtr.Add(di, d * DISPLAYINFO_SIZE);
+                                int logical = Marshal.ReadInt32(q, 0);
+                                int value = Marshal.ReadInt32(q, 548);
+                                if ((value & 3) != 3 || seen.ContainsKey(logical)) continue;
+                                int cur, def, min, max, step;
+                                if (ADL_Display_Color_Get(idx, logical, SATURATION, out cur, out def, out min, out max, out step) != 0 || max <= min) continue;
+                                AmdDisplayInfo ad = new AmdDisplayInfo();
+                                ad.Adapter = idx; ad.Display = logical; ad.Min = min; ad.Max = max; ad.Def = def; ad.Orig = cur;
+                                _displays.Add(ad); seen[logical] = true;
+                                if (GpuName.Length == 0) GpuName = name;
+                            }
+                        }
+                        finally { Marshal.FreeCoTaskMem(di); }
+                    }
+                }
+                finally { Marshal.FreeCoTaskMem(buf); }
+            }
+            catch (DllNotFoundException) { Status = "No AMD driver"; return Status; }
+            catch (Exception ex) { Status = "AMD detection failed: " + ex.Message; return Status; }
+            Status = _displays.Count == 0 ? "No display on a dedicated AMD card" : GpuName + ": " + _displays.Count + " display(s)";
+            return Status;
+        }
+
+        // Saturation from 0-100 %; stock puts back what was there before
+        public static string Apply(int percent, bool stock)
+        {
+            if (_displays.Count == 0) return "";
+            StringBuilder sb = new StringBuilder();
+            foreach (AmdDisplayInfo d in _displays)
+            {
+                try
+                {
+                    int target;
+                    if (stock) { if (!d.Boosted) continue; target = d.Orig; }
+                    else
+                    {
+                        if (!d.Boosted)
+                        {
+                            int cur, def, min, max, step;
+                            d.Orig = ADL_Display_Color_Get(d.Adapter, d.Display, SATURATION, out cur, out def, out min, out max, out step) == 0 ? cur : d.Def;
+                        }
+                        target = d.Min + (int)Math.Round((d.Max - d.Min) * (Math.Max(0, Math.Min(100, percent)) / 100.0));
+                    }
+                    int r = ADL_Display_Color_Set(d.Adapter, d.Display, SATURATION, target);
+                    if (r == 0) { d.Boosted = !stock; sb.Append("display " + d.Display + " saturation -> " + target + "; "); }
+                    else sb.Append("display " + d.Display + " failed (" + r + "); ");
+                }
+                catch (Exception ex) { sb.Append("display " + d.Display + ": " + ex.Message + "; "); }
+            }
+            return GpuName + ": " + sb.ToString().Trim();
+        }
+    }
+}
+'@
+$script:GpuOk = $false
+try { [void](Import-CachedType 'Gpu' $script:GpuSource @() 'RigSwitchGpu.NvVibrance'); $script:GpuOk = $true }
+catch { Write-Log "Digital vibrance unavailable: $($_.Exception.Message)" }
+$script:VibranceActive = $null   # level applied now ($null = stock)
+
+# Sets digital vibrance on NVIDIA displays (and saturation on a dedicated AMD card). -Stock puts the driver default back.
+function Set-GpuVibrance([int]$Level, [switch]$Stock) {
+    if (-not $script:GpuOk) { return $false }
+    $ok = $false
+    try {
+        $nv = [RigSwitchGpu.NvVibrance]::Apply($Level, [bool]$Stock)
+        Write-Log "Digital vibrance $(if ($Stock) { 'back to default' } else { "$Level%" }): $nv"
+        if ($nv -match '->') { $ok = $true }
+    } catch { Write-Log "Digital vibrance failed: $($_.Exception.Message)" }
+    try {
+        if (Test-Path (Join-Path $env:SystemRoot 'System32\atiadlxx.dll')) {
+            [void][RigSwitchGpu.AmdVibrance]::Detect()
+            if ([RigSwitchGpu.AmdVibrance]::Available) {
+                $amd = [RigSwitchGpu.AmdVibrance]::Apply($Level, [bool]$Stock)
+                if ($amd) { Write-Log "Saturation $(if ($Stock) { 'restored' } else { "$Level%" }): $amd"; $ok = $true }
+            }
+        }
+    } catch { Write-Log "AMD saturation failed: $($_.Exception.Message)" }
+    $script:VibranceActive = if ($Stock) { $null } else { $Level }
+    return $ok
+}
+
+# Monitors switching on/off can reset vibrance in the driver: put the profile's level back
+function Update-GpuVibrance {
+    if ($null -ne $script:VibranceActive) { [void](Set-GpuVibrance ([int]$script:VibranceActive)) }
+}
+
 # $script:DisplayLayouts (saved arrangements: Name, Snapshot, Signature, Summary, Windows, RestoreWindows, OpenMissing) is created next to the other settings
 
 function Get-Monitors {
@@ -7629,7 +8105,7 @@ function Invoke-DisplayLayout($Layout, [switch]$Quiet, [switch]$Manual) {
     $r = -1
     try { $r = [RigSwitchDisplay.Displays]::Apply([string]$Layout.Snapshot) } catch { Write-Log "Display layout '$($Layout.Name)' failed: $($_.Exception.Message)"; return $false }
     $msg = [RigSwitchDisplay.Displays]::LastError
-    if ($r -eq 0) { Write-Log "Display layout '$($Layout.Name)' applied.$(if ($msg) { " $msg" })"; Start-WindowRestore $Layout; return $true }
+    if ($r -eq 0) { Write-Log "Display layout '$($Layout.Name)' applied.$(if ($msg) { " $msg" })"; Update-GpuVibrance; Start-WindowRestore $Layout; return $true }
     Write-Log "Display layout '$($Layout.Name)' not applied: $msg"
     return $false
 }
@@ -10972,7 +11448,20 @@ function Load-ProfileEditor {
     $ui.PerfKeyRate.SelectedIndex = [int]$p.Perf.KeyRate + 1
     $ui.PerfWinKey.Checked = [bool]$p.Perf.BlockWinKey
     $ui.PerfAccess.Checked = [bool]$p.Perf.AccessKeysOff
+    $ui.PerfVib.Checked = [bool]$p.Perf.VibranceOn
+    $ui.PerfVibLevel.Value = [Math]::Max(0, [Math]::Min(100, [int]$p.Perf.VibranceLevel))
+    $ui.PerfVib.Enabled = $script:GpuOk; $ui.PerfVibLevel.Enabled = $script:GpuOk
+    $ui.PerfCoresWork = [int[]]@($p.Perf.DisabledCores)
+    Update-PerfCoresText
+    $ui.PerfBg.Checked = [bool]$p.Perf.LowerBackground
+    $ui.PerfBgPrio.SelectedIndex = [Math]::Max(0, [array]::IndexOf($script:BackgroundPriorityChoices, [string]$p.Perf.BackgroundPriority))
+    $ui.PerfBgApps.Text = (@($p.Perf.BackgroundApps) -join ', ')
     Update-CategoryControls
+}
+
+function Update-PerfCoresText {
+    $c = @($script:UI.PerfCoresWork)
+    $script:UI.PerfCoresText.Text = if ($c.Count) { "Kept off core(s) $(Format-CoreList ([int[]]$c))" } else { "All $([Environment]::ProcessorCount) cores (no change)" }
 }
 
 # Category box, "use the category settings" tick and the covers over inherited pages
@@ -13176,6 +13665,9 @@ $script:UiTipText = [ordered]@{
     BtnDashUpdate   = 'Checks GitHub for a newer version of this app.'
     DashProfiles    = 'Every profile with its status, controllers, trigger programs and usage stats.'
     # Profiles
+    PerfVib         = 'Sets NVIDIA digital vibrance (or saturation on a dedicated AMD card) while this profile is active; the driver default comes back afterwards.'
+    BtnPerfCores    = 'Choose which CPU cores the trigger programs may use. Many CS2 players keep the game off core 0.'
+    PerfBg          = 'While this profile is active, the apps listed below run at a lower priority so the game gets the CPU first. Their priority is put back afterwards.'
     ProfileList     = 'Your profiles, grouped by category. Click the arrow on a category to open or close it, right-click for more. When several trigger programs run at once, the profile nearest the top wins.'
     PCat            = 'Puts this profile in a category. Categories group profiles here and in the tray menu, and hold settings their profiles can share.'
     PInherit        = 'Ticked: this page uses the category settings, and changes to the category apply here too. Unticked: the profile uses its own settings again (what it had before comes back).'
@@ -13557,7 +14049,7 @@ function Initialize-ManagerWindow {
     $segBar = New-SegmentBar $ui $pt 290 60 802
     $cProf.Controls.AddRange(@($ui.ProfileTitle, $ui.ProfileSub, $ui.PCatLabel, $ui.PCat, $ui.PInherit, $segBar, $ptHost))
     $PW = 794; $PH = 516
-    $cPc = New-UiCanvas $PW $PH; $cPau = New-UiCanvas $PW $PH; $cPp = New-UiCanvas $PW $PH; $cPd = New-UiCanvas $PW $PH
+    $cPc = New-UiCanvas $PW $PH; $cPau = New-UiCanvas $PW $PH; $cPp = New-UiCanvas $PW 720; $cPd = New-UiCanvas $PW $PH
 
     # ----- Controllers page -----
     $ctlHint = New-UiLabel 'Tick the controllers this profile uses. They are enabled while it is active; controllers that only other profiles use are disabled. The order of the ticked rows is the order used below.' 10 6 ($PW - 20) 36 'Top,Left,Right'
@@ -13703,10 +14195,33 @@ function Initialize-ManagerWindow {
     $li5 = New-UiLabel 'Mouse acceleration is above. Wooting / Logitech on-device profiles: see the Keyboard & Mouse page.' 12 152 ($PW - 50) 20
     $li5.ForeColor = $script:Theme.Muted
     $gbI.Controls.AddRange(@($li1, $ui.PerfPointer, $li2, $ui.PerfScroll, $li3, $ui.PerfKeyDelay, $li4, $ui.PerfKeyRate, $ui.PerfWinKey, $ui.PerfAccess, $li5))
-    $lp4 = New-UiLabel "Everything on this page is put back when the profile ends (or at the next start after a crash). Apps to close are on the Triggers & Apps page." 16 410 ($PW - 200) 40 'Top,Left,Right'
+    $gbG = New-Object System.Windows.Forms.GroupBox
+    $gbG.Text = 'Display colour, CPU cores and background apps'; $gbG.Location = UiPt 10 406; $gbG.Size = UiSz ($PW - 20) 196; $gbG.Anchor = 'Top,Left,Right'
+    $ui.PerfVib = New-Object System.Windows.Forms.CheckBox
+    $ui.PerfVib.Text = 'Digital vibrance:'; $ui.PerfVib.Location = UiPt 12 26; $ui.PerfVib.Size = UiSz 140 24
+    $ui.PerfVibLevel = New-Object System.Windows.Forms.NumericUpDown
+    $ui.PerfVibLevel.Minimum = 0; $ui.PerfVibLevel.Maximum = 100; $ui.PerfVibLevel.Location = UiPt 156 26; $ui.PerfVibLevel.Size = UiSz 64 24
+    $lg1 = New-UiLabel '% (NVIDIA; saturation on a dedicated AMD card). 50% is the driver default, 100% the most colourful.' 226 29 ($PW - 270) 20
+    $lg1.ForeColor = $script:Theme.Muted
+    $lg2 = New-UiLabel 'Game CPU cores:' 12 64 120
+    $ui.PerfCoresText = New-UiLabel 'All cores' 136 64 280 20
+    $ui.BtnPerfCores = New-UiButton 'Choose cores...' 420 58 140 30
+    $lg3 = New-UiLabel 'Keeps the trigger programs off the unticked cores (CPU affinity).' 566 64 ($PW - 610) 20
+    $lg3.ForeColor = $script:Theme.Muted
+    $ui.PerfBg = New-Object System.Windows.Forms.CheckBox
+    $ui.PerfBg.Text = 'Lower the priority of background apps to'; $ui.PerfBg.Location = UiPt 12 100; $ui.PerfBg.Size = UiSz 272 24
+    $ui.PerfBgPrio = New-Object System.Windows.Forms.ComboBox
+    $ui.PerfBgPrio.DropDownStyle = 'DropDownList'; $ui.PerfBgPrio.Location = UiPt 288 99; $ui.PerfBgPrio.Size = UiSz 140 24
+    [void]$ui.PerfBgPrio.Items.AddRange(@('Below normal', 'Idle (lowest)'))
+    $lg4 = New-UiLabel 'Apps (process names, comma-separated; wildcards like discord* work):' 12 134 ($PW - 50) 20
+    $ui.PerfBgApps = New-Object System.Windows.Forms.TextBox
+    $ui.PerfBgApps.Location = UiPt 12 156; $ui.PerfBgApps.Size = UiSz ($PW - 150) 24; $ui.PerfBgApps.Anchor = 'Top,Left,Right'
+    $ui.BtnPerfBgReset = New-UiButton 'Defaults' ($PW - 132) 153 92 30 'Top,Right'
+    $gbG.Controls.AddRange(@($ui.PerfVib, $ui.PerfVibLevel, $lg1, $lg2, $ui.PerfCoresText, $ui.BtnPerfCores, $lg3, $ui.PerfBg, $ui.PerfBgPrio, $lg4, $ui.PerfBgApps, $ui.BtnPerfBgReset))
+    $lp4 = New-UiLabel "Everything on this page is put back when the profile ends (or at the next start after a crash). Apps to close are on the Triggers & Apps page." 16 614 ($PW - 200) 40 'Top,Left,Right'
     $lp4.ForeColor = $script:Theme.Muted
-    $ui.BtnPerfSave = New-UiButton 'Save' ($PW - 150) 478 140 30 'Bottom,Right' $true
-    $cPp.Controls.AddRange(@($lp0, $lp1, $ui.PerfPlan, $lp2, $ui.PerfUsb, $ui.PerfMouse, $ui.PerfDns, $lp3, $ui.PerfPrio, $gbI, $lp4, $ui.BtnPerfSave))
+    $ui.BtnPerfSave = New-UiButton 'Save' ($PW - 150) 676 140 30 'Bottom,Right' $true
+    $cPp.Controls.AddRange(@($lp0, $lp1, $ui.PerfPlan, $lp2, $ui.PerfUsb, $ui.PerfMouse, $ui.PerfDns, $lp3, $ui.PerfPrio, $gbI, $gbG, $lp4, $ui.BtnPerfSave))
 
     # ================= Devices tab =================
     $ui.BtnDevRefresh = New-UiButton 'Rescan' 12 12 100 30 'Top,Left' $true
@@ -14778,6 +15293,11 @@ function Register-ManagerEvents {
     $ui.BtnMicEdit.Add_Click({ Edit-ProfileMic $script:UI.EditorProfile })
 
     # ----- Performance page -----
+    $ui.BtnPerfCores.Add_Click({
+        $r = Show-CoresDialog ([int[]]@($script:UI.PerfCoresWork))
+        if ($r -is [array]) { $script:UI.PerfCoresWork = [int[]]@($r); Update-PerfCoresText; $script:UI.StatusText.Text = 'Cores chosen. Click Save to keep them.' }
+    })
+    $ui.BtnPerfBgReset.Add_Click({ $script:UI.PerfBgApps.Text = ($script:DefaultBackgroundApps -join ', ') })
     $ui.BtnPerfSave.Add_Click({
         $p = $script:UI.EditorProfile
         if (-not $p) { return }
@@ -14796,6 +15316,12 @@ function Register-ManagerEvents {
         $p.Perf.KeyRate = $script:UI.PerfKeyRate.SelectedIndex - 1
         $p.Perf.BlockWinKey = $script:UI.PerfWinKey.Checked
         $p.Perf.AccessKeysOff = $script:UI.PerfAccess.Checked
+        $p.Perf.VibranceOn = $script:UI.PerfVib.Checked
+        $p.Perf.VibranceLevel = [int]$script:UI.PerfVibLevel.Value
+        $p.Perf.DisabledCores = [int[]]@($script:UI.PerfCoresWork)
+        $p.Perf.LowerBackground = $script:UI.PerfBg.Checked
+        $p.Perf.BackgroundPriority = $script:BackgroundPriorityChoices[[Math]::Max(0, $script:UI.PerfBgPrio.SelectedIndex)]
+        $p.Perf.BackgroundApps = @(([string]$script:UI.PerfBgApps.Text) -split '[,;\r\n]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
         Save-Config
         Write-Log "Updated performance options for '$($p.Name)' (plan '$($p.Perf.PowerPlanName)', USB suspend off $($p.Perf.UsbSuspendOff), mouse accel off $($p.Perf.MouseAccelOff), DNS flush $($p.Perf.FlushDns), priority $($p.Perf.TriggerPriority))."
         if ($script:ActiveProfileName -eq $p.Name) {
