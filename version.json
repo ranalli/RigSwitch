@@ -1,5 +1,5 @@
 {
-  "version": "8.9.1",
-  "notes": "Fixes mic hotkeys staying off when only one hotkey (or one input) is set.",
-  "sha256": "55466099c70736f070917fc26a01cdc352e1e608957b27307ed194f238b2fc39"
+  "version": "8.9.2",
+  "notes": "Window positions: apps that update into new folders (Discord) are found again, windows like the HWiNFO sensors are captured, and Move windows now reports what it couldn't place.",
+  "sha256": "d168ae335d357c6a4e2b9a552315e2ce5af6570d007d94e6215a0a476c32b860"
 }

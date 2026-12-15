@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.9.1'
+$script:AppVersion  = '8.9.2'
 $script:AppName     = 'RigSwitch'
 # Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
 $script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
@@ -7227,8 +7227,11 @@ namespace RigSwitchDisplay
                 {
                     try
                     {
-                        if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true;   // GW_OWNER
+                        if (!IsWindowVisible(h)) return true;
                         int ex = GetWindowLong(h, -20);
+                        // Owned windows are dialogs, unless the owner is hidden (HWiNFO, older apps) or the window asks for a taskbar button
+                        IntPtr owner = GetWindow(h, 4);   // GW_OWNER
+                        if (owner != IntPtr.Zero && (ex & 0x40000) == 0 && IsWindowVisible(owner)) return true;
                         if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return true;               // tool window
                         if ((ex & 0x08000000) != 0) return true;                                // no-activate (overlays)
                         int cloaked = 0;
@@ -7418,8 +7421,8 @@ function Get-LayoutWindows {
 # Keeps apps you unticked unticked when the windows are captured again
 function Copy-WindowChoices($From, $To) {
     $off = @{}
-    foreach ($e in @($From)) { if ($e -and -not $e.Include) { $off["$($e.Exe)|$($e.Class)".ToLower()] = $true } }
-    foreach ($e in @($To)) { if ($off.ContainsKey("$($e.Exe)|$($e.Class)".ToLower())) { $e.Include = $false } }
+    foreach ($e in @($From)) { if ($e -and -not $e.Include) { $off["$([System.IO.Path]::GetFileName([string]$e.Exe))|$($e.Class)".ToLower()] = $true } }
+    foreach ($e in @($To)) { if ($off.ContainsKey("$([System.IO.Path]::GetFileName([string]$e.Exe))|$($e.Class)".ToLower())) { $e.Include = $false } }
 }
 
 # Same spot on the same monitor; scaled if that monitor's work area is a different size now
@@ -7437,7 +7440,15 @@ function Get-WindowTarget($Entry, $Screen) {
 
 # One pass: match saved windows to open ones and move what isn't in place. Returns how many moved.
 # $Done (entry index -> $true) collects the ones handled; -PendingOnly skips those.
-function Invoke-WindowPlacement($Layout, [hashtable]$Done, [switch]$PendingOnly) {
+# "Friends - Discord" -> "Discord": the part of a title that stays the same while the rest changes
+function Get-TitleTail([string]$Title) {
+    $i = $Title.LastIndexOf(' - ')
+    if ($i -lt 0) { return '' }
+    return $Title.Substring($i + 3).Trim()
+}
+
+# $Why (entry index -> reason) collects why saved windows weren't placed
+function Invoke-WindowPlacement($Layout, [hashtable]$Done, [switch]$PendingOnly, [hashtable]$Why = $null) {
     $entries = @($Layout.Windows | Where-Object { $_ -and $_.Include })
     if (-not $entries.Count) { return 0 }
     $screens = @{}
@@ -7445,20 +7456,35 @@ function Invoke-WindowPlacement($Layout, [hashtable]$Done, [switch]$PendingOnly)
     $byMon = @{}
     foreach ($m in @(Get-Monitors | Where-Object { $_.Active -and $_.Gdi })) { if ($screens.ContainsKey([string]$m.Gdi)) { $byMon[(Get-MonitorId $m)] = $screens[[string]$m.Gdi] } }
     $wins = @([RigSwitchDisplay.WindowPlacer]::List())
-    # Best match first: same app, kind of window and title; then same app and kind; then same app
+    # Matched by program name, not full path: apps like Discord install every update in a new folder (app-1.0.1424).
+    # Best match first: same path, kind and title; same program, kind and title; same program, kind and title ending
+    # ("... - Discord"); same program and kind; same program.
     $used = @{}; $match = @{}
-    foreach ($rule in 1..3) {
+    foreach ($rule in 1..5) {
         for ($i = 0; $i -lt $entries.Count; $i++) {
             if ($match.ContainsKey($i)) { continue }
             $e = $entries[$i]
+            $eName = [System.IO.Path]::GetFileName([string]$e.Exe)
             foreach ($w in $wins) {
-                if ($used.ContainsKey($w.Handle) -or $w.Exe -ne $e.Exe) { continue }
-                if ($rule -lt 3 -and $w.Class -ne $e.Class) { continue }
-                if ($rule -lt 2 -and $w.Title -ne $e.Title) { continue }
+                if ($used.ContainsKey($w.Handle) -or -not $w.Exe) { continue }
+                if ([System.IO.Path]::GetFileName([string]$w.Exe) -ne $eName) { continue }
+                $ok = switch ($rule) {
+                    1 { $w.Exe -eq $e.Exe -and $w.Class -eq $e.Class -and $w.Title -eq $e.Title }
+                    2 { $w.Class -eq $e.Class -and $w.Title -eq $e.Title }
+                    3 { $tail = Get-TitleTail $e.Title; $w.Class -eq $e.Class -and $tail -and (Get-TitleTail $w.Title) -eq $tail }
+                    4 { $w.Class -eq $e.Class }
+                    5 { $true }
+                }
+                if (-not $ok) { continue }
                 $match[$i] = $w; $used[$w.Handle] = $true
+                # Remember where the program lives now, so "open apps that aren't running" uses the current copy
+                if ($w.Exe -ne $e.Exe) { $e.Exe = [string]$w.Exe; $script:WinPathsChanged = $true }
                 break
             }
         }
+    }
+    if ($Why) {
+        for ($i = 0; $i -lt $entries.Count; $i++) { if (-not $match.ContainsKey($i) -and -not $Done.ContainsKey($i)) { $Why[$i] = 'not open' } }
     }
     $moved = 0
     for ($i = 0; $i -lt $entries.Count; $i++) {
@@ -7466,27 +7492,50 @@ function Invoke-WindowPlacement($Layout, [hashtable]$Done, [switch]$PendingOnly)
         if ($PendingOnly -and $Done.ContainsKey($i)) { continue }
         $e = $entries[$i]; $w = $match[$i]
         $sc = $byMon[[string]$e.Monitor]
-        if (-not $sc) { continue }   # that monitor isn't on
+        if (-not $sc) { if ($Why) { $Why[$i] = 'its monitor is off' }; continue }
         $t = Get-WindowTarget $e $sc
         $st = [Math]::Max(0, [Array]::IndexOf($script:WinStates, [string]$e.State))
         $near = ([Math]::Abs($w.X - $t.X) -le 3) -and ([Math]::Abs($w.Y - $t.Y) -le 3) -and ([Math]::Abs($w.W - $t.W) -le 3) -and ([Math]::Abs($w.H - $t.H) -le 3)
-        if ($w.State -eq $st -and $w.Gdi -eq $sc.Gdi -and ($st -ne 0 -or $near)) { $Done[$i] = $true; continue }
-        if ([RigSwitchDisplay.WindowPlacer]::Place([long]$w.Handle, $t.X, $t.Y, $t.W, $t.H, $st)) { $moved++; $Done[$i] = $true }
-        else { Write-Log "Couldn't move '$($e.Title)' ($($e.App)): $([RigSwitchDisplay.WindowPlacer]::LastError)" 'Debug' }
+        if ($w.State -eq $st -and $w.Gdi -eq $sc.Gdi -and ($st -ne 0 -or $near)) { $Done[$i] = $true; if ($Why) { $Why.Remove($i) }; continue }
+        if ([RigSwitchDisplay.WindowPlacer]::Place([long]$w.Handle, $t.X, $t.Y, $t.W, $t.H, $st)) { $moved++; $Done[$i] = $true; if ($Why) { $Why.Remove($i) } }
+        else {
+            $err = [RigSwitchDisplay.WindowPlacer]::LastError
+            if ($Why) { $Why[$i] = "couldn't be moved ($err)" }
+            Write-Log "Couldn't move '$($e.Title)' ($($e.App)): $err" 'Debug'
+        }
     }
     return $moved
 }
 
 # Opens ticked apps that aren't running at all (one copy each). Started through Explorer,
 # so they run as you rather than with RigSwitch's admin rights.
+# The saved program path, or the newest copy for apps that keep each version in its own folder (Discord: app-1.0.1424)
+function Resolve-AppPath([string]$Exe) {
+    if (-not $Exe) { return '' }
+    if (Test-Path -LiteralPath $Exe) { return $Exe }
+    try {
+        $name = Split-Path $Exe -Leaf
+        $root = Split-Path (Split-Path $Exe -Parent) -Parent
+        if ($root -and (Test-Path -LiteralPath $root)) {
+            $c = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName $name) -ErrorAction SilentlyContinue } | Where-Object { $_ } | Sort-Object LastWriteTime -Descending)
+            if ($c.Count) { return $c[0].FullName }
+        }
+    } catch { }
+    return ''
+}
+
 function Start-MissingLayoutApps($Layout) {
     $running = @{}
-    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) { try { if ($p.Path) { $running[$p.Path.ToLower()] = $true } } catch { } }
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) { $running[($p.ProcessName + '.exe').ToLower()] = $true }
+    $seen = @{}
     $n = 0
-    foreach ($exe in @($Layout.Windows | Where-Object { $_ -and $_.Include } | ForEach-Object { [string]$_.Exe } | Sort-Object -Unique)) {
-        if (-not $exe -or $running.ContainsKey($exe.ToLower())) { continue }
-        $app = [System.IO.Path]::GetFileName($exe)
-        if ($app -eq 'explorer.exe' -or $exe -match '\\WindowsApps\\' -or -not (Test-Path -LiteralPath $exe)) { continue }
+    foreach ($saved in @($Layout.Windows | Where-Object { $_ -and $_.Include } | ForEach-Object { [string]$_.Exe })) {
+        $app = [System.IO.Path]::GetFileName($saved)
+        if (-not $app -or $seen.ContainsKey($app.ToLower()) -or $running.ContainsKey($app.ToLower())) { continue }
+        $seen[$app.ToLower()] = $true
+        if ($app -eq 'explorer.exe' -or $saved -match '\\WindowsApps\\') { continue }
+        $exe = Resolve-AppPath $saved
+        if (-not $exe) { Write-Log "Layout '$($Layout.Name)': can't open $app - it's no longer at $saved."; continue }
         try {
             Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $exe)
             $n++
@@ -7505,7 +7554,9 @@ function Start-WindowRestore($Layout) {
     Stop-WindowRestore
     $launched = 0
     if ($Layout.OpenMissing) { $launched = Start-MissingLayoutApps $Layout }
-    $script:WinRestore = @{ Layout = $Layout; Pass = 0; Done = @{}; Total = $total; Launched = $launched; Delays = @(2000, 3000, 5000, 10000, 15000) }
+    $script:WinRestore = @{ Layout = $Layout; Pass = 0; Done = @{}; Why = @{}; Total = $total; Launched = $launched; Delays = @(2000, 3000, 5000, 10000, 15000) }
+    $script:WinPathsChanged = $false
+    if ($script:WinDlg -and $script:WinDlg.Hint) { $script:WinDlg.Hint.Text = 'Moving windows...' }
     $t = New-Object System.Windows.Forms.Timer
     $t.Interval = 2000
     $t.Add_Tick({ param($s, $e) Step-WindowRestore })
@@ -7519,11 +7570,20 @@ function Step-WindowRestore {
     $t.Stop()
     $r.Pass++
     $n = 0
-    try { $n = Invoke-WindowPlacement $r.Layout $r.Done -PendingOnly:($r.Pass -gt 2) } catch { Write-Log "Placing windows failed: $($_.Exception.Message)" }
+    try { $n = Invoke-WindowPlacement $r.Layout $r.Done -PendingOnly:($r.Pass -gt 2) -Why $r.Why } catch { Write-Log "Placing windows failed: $($_.Exception.Message)" }
     if ($n) { Write-Log "Layout '$($r.Layout.Name)': moved $n window(s) (pass $($r.Pass))." 'Debug' }
     $more = ($r.Pass -lt 2) -or ($r.Launched -and $r.Pass -lt $r.Delays.Count -and $r.Done.Count -lt $r.Total)
     if ($more) { $t.Interval = $r.Delays[$r.Pass]; $t.Start(); return }
-    Write-Log "Layout '$($r.Layout.Name)': $($r.Done.Count) of $($r.Total) saved window(s) in place$(if ($r.Done.Count -lt $r.Total) { ' (the rest weren''t open)' })."
+    $entries = @($r.Layout.Windows | Where-Object { $_ -and $_.Include })
+    $missing = @($r.Why.Keys | Sort-Object | ForEach-Object { "$($entries[$_].App) '$($entries[$_].Title)': $($r.Why[$_])" })
+    $msg = "$($r.Done.Count) of $($r.Total) saved window(s) in place."
+    Write-Log "Layout '$($r.Layout.Name)': $msg$(if ($missing.Count) { ' Not placed: ' + ($missing -join '; ') + '.' })"
+    if ($script:WinDlg -and $script:WinDlg.Hint) {
+        $script:WinDlg.Hint.Text = $msg + $(if ($missing.Count) { ' Not placed: ' + (@($r.Why.Keys | ForEach-Object { "$($entries[$_].App) ($($r.Why[$_]))" }) -join ', ') } else { '' })
+    }
+    # Saved program paths that moved (app updates) are kept up to date for real layouts
+    if ($script:WinPathsChanged -and @($script:DisplayLayouts) -contains $r.Layout) { Save-Config }
+    $script:WinPathsChanged = $false
     Stop-WindowRestore
 }
 
@@ -7744,14 +7804,14 @@ function Show-LayoutWindowsDialog($Layout) {
     $current = ((Get-DisplaySignature) -eq $Layout.Signature)
     $btnCap = New-UiButton 'Capture open windows again' 12 470 210 30 'Bottom,Left'
     $btnTest = New-UiButton 'Move windows now' 228 470 150 30 'Bottom,Left'
-    $hint = New-UiLabel $(if ($current) { '' } else { 'Switch to this layout to capture or test windows.' }) 386 476 290 20 'Bottom,Left'
-    $hint.ForeColor = $script:Theme.Muted
+    $hint = New-UiLabel $(if ($current) { '' } else { 'Switch to this layout to capture or test windows.' }) 386 466 290 40 'Bottom,Left'
+    $hint.ForeColor = $script:Theme.Muted; $hint.AutoEllipsis = $true
     $btnCap.Enabled = $current; $btnTest.Enabled = $current
     $ok = New-UiButton 'Save' 682 470 90 30 'Bottom,Right' $true; $ok.DialogResult = 'OK'
     $cancel = New-UiButton 'Cancel' 778 470 90 30 'Bottom,Right'; $cancel.DialogResult = 'Cancel'
     $f.Controls.AddRange(@($note, $lv, $cbMove, $cbOpen, $btnCap, $btnTest, $hint, $ok, $cancel))
     $f.AcceptButton = $ok; $f.CancelButton = $cancel
-    $script:WinDlg = @{ List = $lv; Open = $cbOpen; Layout = $Layout; Items = @($Layout.Windows | Where-Object { $_ } | ForEach-Object { $_.PSObject.Copy() }) }
+    $script:WinDlg = @{ List = $lv; Open = $cbOpen; Hint = $hint; Layout = $Layout; Items = @($Layout.Windows | Where-Object { $_ } | ForEach-Object { $_.PSObject.Copy() }) }
     Fill-LayoutWindowList
     $btnCap.Add_Click({
         $d = $script:WinDlg
