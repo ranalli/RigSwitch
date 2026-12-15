@@ -6,7 +6,7 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 **Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude. This tool is designed for me. If you find a use, awesome!
 
-**Current version: 8.9.3**
+**Current version: 8.9.4**
 
 ## Quick Start
 
@@ -119,6 +119,7 @@ Light and dark mode (toggle in the header, or **Match Windows** in Settings), to
 | **Enable '*profile*' Profile (Manual)** | Turns a profile on by hand (or off again), whatever is running. Profiles in a category are in that category's flyout. |
 | **+ Create New Profile... / Manage Profiles** | Create a profile, or set a profile's controllers, audio devices and mic hotkeys straight from the tray. Profiles are listed by name, grouped by category; each category also has **Category settings...**. |
 | **Displays** | Apply a saved layout, put windows back for the current layout, turn monitors on or off, choose the primary monitor and set the default layout. |
+| **Move windows now** | Shown when the current display layout has saved windows: moves them all back into place. |
 | **Pause / Settings / Exit** | Pause profile switching, open Settings, or close RigSwitch (your defaults are restored). |
 
 ## Safety and transparency
@@ -130,7 +131,7 @@ RigSwitch is a single, readable PowerShell script with no installer, no bundled 
 - **Compiled helpers:** C# written inside the script for audio, controller input, displays and dark mode. Windows compiles them on your PC, and the cached copies are hash-checked before every load.
 - **Reversible changes:** system changes only happen when you apply them, and are backed up and reversible.
 - **Network:** the only connection reads `version.json` from this repository to tell you about new versions. RigSwitch never downloads or runs code itself.
-- **VirusTotal:** [version 8.9.0 scored 0 of 58](https://www.virustotal.com/gui/file/be099d29cbdc83e652df18a168d204ded6adfb60e5bef73e6f969e39035a78ac). Each new version is a different file, so it gets its own scan; the hash of the current one is in `version.json`.
+- **VirusTotal:** [version 8.9.3 scored 0 of 59](https://www.virustotal.com/gui/file/2bee46e924c25a1c5a1e9035852def68fc71f2c120eacc0eb4a59e5963d283eb). Each new version is a different file, so it gets its own scan; the hash of the current one is in `version.json`.
 - **Check it yourself:** read the script, compare `Get-FileHash "$env:LOCALAPPDATA\RigSwitch\RigSwitch.ps1" -Algorithm SHA256` with the hash in `version.json`, or scan the file yourself.
 
 ## Files and requirements

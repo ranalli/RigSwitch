@@ -1,5 +1,5 @@
 {
-  "version": "8.9.3",
-  "notes": "New: from this version on, updates open PowerShell with the update command ready, so you only press Enter. (To get this version, use the update command one last time.)",
-  "sha256": "2bee46e924c25a1c5a1e9035852def68fc71f2c120eacc0eb4a59e5963d283eb"
+  "version": "8.9.4",
+  "notes": "Tray menu: Move windows now puts the current layout's saved windows back in place.",
+  "sha256": "8a5ab3e67c9390a9de4770542f1e6df8d4725e97e4d0f0ba975849512b7a497e"
 }

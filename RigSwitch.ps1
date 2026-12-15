@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.9.3'
+$script:AppVersion  = '8.9.4'
 $script:AppName     = 'RigSwitch'
 # Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
 $script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
@@ -9410,6 +9410,24 @@ $script:Menu = New-Object System.Windows.Forms.ContextMenuStrip
 $script:Tray.ContextMenuStrip = $script:Menu
 
 # Tray > Displays: apply a saved layout, switch single monitors on/off, set the primary
+# The saved layout that matches the monitors right now and has windows saved
+function Get-CurrentWindowLayout([string]$Signature = '') {
+    if (-not $script:DisplayOk) { return $null }
+    $sig = if ($Signature) { $Signature } else { Get-DisplaySignature }
+    return @($script:DisplayLayouts | Where-Object { $_.Signature -eq $sig -and @($_.Windows | Where-Object { $_ -and $_.Include }).Count } | Select-Object -First 1)[0]
+}
+
+# Tray > Move windows now: puts the saved windows of the current layout in place (and opens ticked apps if the layout says so)
+function Invoke-MoveWindowsNow {
+    $l = Get-CurrentWindowLayout
+    if (-not $l) {
+        try { $script:Tray.ShowBalloonTip(4000, $script:AppName, 'No saved windows for the monitors as they are now. Save windows with a layout on the Displays page.', [System.Windows.Forms.ToolTipIcon]::Info) } catch { }
+        return
+    }
+    Write-Log "Move windows now: layout '$($l.Name)'."
+    Start-WindowRestore ([pscustomobject]@{ Name = $l.Name; Windows = $l.Windows; RestoreWindows = $true; OpenMissing = $l.OpenMissing })
+}
+
 function Fill-DisplayTrayMenu($Parent) {
     $Parent.DropDownItems.Clear()
     $mons = @(Get-Monitors | Sort-Object @{ Expression = { -not $_.Active } }, X, Y, Name)
@@ -9437,12 +9455,11 @@ function Fill-DisplayTrayMenu($Parent) {
         })
         [void]$Parent.DropDownItems.Add($mi)
     }
-    $curL = @($script:DisplayLayouts | Where-Object { $_.Signature -eq $sig -and @($_.Windows | Where-Object { $_ -and $_.Include }).Count } | Select-Object -First 1)[0]
+    $curL = Get-CurrentWindowLayout $sig
     if ($curL) {
-        $miW = New-Object System.Windows.Forms.ToolStripMenuItem("Put windows back ('$($curL.Name)')")
+        $miW = New-Object System.Windows.Forms.ToolStripMenuItem("Move windows now ('$($curL.Name)')")
         $miW.ToolTipText = 'Moves open windows back to where they were saved for this layout.'
-        $miW.Tag = $curL
-        $miW.Add_Click({ param($s, $e) $l = $s.Tag; $tmp = [pscustomobject]@{ Name = $l.Name; Windows = $l.Windows; RestoreWindows = $true; OpenMissing = $l.OpenMissing }; Start-WindowRestore $tmp })
+        $miW.Add_Click({ Invoke-MoveWindowsNow })
         [void]$Parent.DropDownItems.Add($miW)
     }
     [void]$Parent.DropDownItems.Add('-')
@@ -9783,6 +9800,24 @@ function Rebuild-ContextMenu {
         [void]$miDisp.DropDownItems.Add('(loading)')
         $miDisp.Add_DropDownOpening({ param($s, $e) Fill-DisplayTrayMenu $s })
         [void]$script:Menu.Items.Add($miDisp)
+        # Shown only while the current layout has saved windows (checked each time the menu opens)
+        $miMoveWin = New-Object System.Windows.Forms.ToolStripMenuItem('Move windows now')
+        $miMoveWin.ToolTipText = 'Moves open windows to where they were saved for the current display layout.'
+        $miMoveWin.Visible = $false
+        $miMoveWin.Add_Click({ Invoke-MoveWindowsNow })
+        $script:MoveWindowsItem = $miMoveWin
+        [void]$script:Menu.Items.Add($miMoveWin)
+        if (-not $script:MoveWindowsHooked) {
+            $script:MoveWindowsHooked = $true
+            $script:Menu.Add_Opening({
+                $mi = $script:MoveWindowsItem
+                if (-not $mi) { return }
+                $l = $null
+                try { $l = Get-CurrentWindowLayout } catch { }
+                $mi.Visible = [bool]$l
+                if ($l) { $mi.Text = "Move windows now ('$($l.Name)')" }
+            })
+        }
         [void]$script:Menu.Items.Add('-')
     }
 
