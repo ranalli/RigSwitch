@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '9.0.0'
+$script:AppVersion  = '9.0.1'
 $script:AppName     = 'RigSwitch'
 # Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
 $script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
@@ -3675,8 +3675,6 @@ function New-PerfSettings {
         KeyRate           = -1      # 0-31, -1 = don't change
         BlockWinKey       = $false  # Windows keys do nothing while active
         AccessKeysOff     = $false  # Sticky/Filter/Toggle Keys shortcuts off while active
-        VibranceOn        = $false  # digital vibrance (NVIDIA; saturation on a dedicated AMD card) while active
-        VibranceLevel     = 100     # 0-100 % of the driver's range
         DisabledCores     = @()     # logical cores the trigger programs must not use (CPU affinity)
         LowerBackground   = $false  # lower the priority of the background apps below while active
         BackgroundApps    = @($script:DefaultBackgroundApps)
@@ -3701,8 +3699,6 @@ function ConvertTo-PerfSettings($Raw) {
     if ($null -ne $Raw.KeyRate) { $s.KeyRate = [Math]::Max(-1, [Math]::Min(31, [int]$Raw.KeyRate)) }
     $s.BlockWinKey = [bool]$Raw.BlockWinKey
     $s.AccessKeysOff = [bool]$Raw.AccessKeysOff
-    $s.VibranceOn = [bool]$Raw.VibranceOn
-    if ($null -ne $Raw.VibranceLevel) { $s.VibranceLevel = [Math]::Max(0, [Math]::Min(100, [int]$Raw.VibranceLevel)) }
     $s.DisabledCores = [int[]]@(@($Raw.DisabledCores) | Where-Object { $null -ne $_ -and "$_" -ne '' } | ForEach-Object { [int]$_ } | Where-Object { $_ -ge 0 -and $_ -lt 64 } | Sort-Object -Unique)
     $s.LowerBackground = [bool]$Raw.LowerBackground
     if ($null -ne $Raw.BackgroundApps) { $s.BackgroundApps = @(@($Raw.BackgroundApps) | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) }
@@ -3732,6 +3728,8 @@ function New-ProfileObject([string]$Name) {
         MirrorMode         = 'Main'   # Main = use the main mirror list, Off, Custom = MirrorTargets
         MirrorTargets      = @()
         DisplayLayout      = ''         # '' = default layout, '(keep)' = don't change, else a saved layout name
+        VibranceOn         = $false     # digital vibrance (NVIDIA; saturation on a dedicated AMD card) while active
+        VibranceLevel      = 100        # 0-100 % of the driver's range
         EnforceDeviceOrder = $false   # re-enable the controllers one by one, in DeviceIds order
         IncludeRelated     = $false   # also switch the controllers' extra interfaces (same VID/PID)
         DeviceOrderDelayMs = 750
@@ -3755,6 +3753,12 @@ function ConvertTo-ProfileObject($Raw) {
     if ($Raw.MirrorMode -in @('Main', 'Off', 'Custom')) { $o.MirrorMode = [string]$Raw.MirrorMode }
     $o.MirrorTargets   = @(ConvertTo-MirrorTargets $Raw.MirrorTargets)
     if ($Raw.DisplayLayout) { $o.DisplayLayout = [string]$Raw.DisplayLayout }
+    # Vibrance (9.0.0 kept it with the performance options)
+    $vsrc = if ($null -ne $Raw.VibranceOn) { $Raw } elseif ($Raw.Perf -and $null -ne $Raw.Perf.VibranceOn) { $Raw.Perf } else { $null }
+    if ($vsrc) {
+        $o.VibranceOn = [bool]$vsrc.VibranceOn
+        if ($null -ne $vsrc.VibranceLevel) { $o.VibranceLevel = [Math]::Max(0, [Math]::Min(100, [int]$vsrc.VibranceLevel)) }
+    }
     $o.EnforceDeviceOrder = [bool]$Raw.EnforceDeviceOrder
     $o.IncludeRelated  = [bool]$Raw.IncludeRelated
     if ($null -ne $Raw.DeviceOrderDelayMs) { $o.DeviceOrderDelayMs = [Math]::Max(100, [Math]::Min(5000, [int]$Raw.DeviceOrderDelayMs)) }
@@ -3816,7 +3820,11 @@ function Copy-ProfileSection($From, $To, [string]$Section) {
             $To.MirrorTargets = @(ConvertTo-MirrorTargets $From.MirrorTargets)
             $To.Ptt = ConvertTo-PttSettings $From.Ptt $true
         }
-        'Displays' { $To.DisplayLayout = [string]$From.DisplayLayout }
+        'Displays' {
+            $To.DisplayLayout = [string]$From.DisplayLayout
+            $To.VibranceOn = [bool]$From.VibranceOn
+            $To.VibranceLevel = [int]$From.VibranceLevel
+        }
         'Perf' {
             $keepClose = @($To.Perf.CloseApps); $keepRestart = [bool]$To.Perf.RestartClosedApps
             $To.Perf = ConvertTo-PerfSettings $From.Perf
@@ -3878,7 +3886,7 @@ function Invoke-InheritReapply {
     try {
         if ($set.ContainsKey('Controllers')) { Apply-ProfileState -TargetProfileName $p.Name -ForceReapply $true; return }
         if ($set.ContainsKey('Audio')) { Set-AudioForProfile $p; Update-AudioMirror -Force; Update-PttEngine }
-        if ($set.ContainsKey('Displays')) { Set-DisplayForProfile $p }
+        if ($set.ContainsKey('Displays')) { Set-DisplayForProfile $p; Set-ProfileVibranceNow $p }
         if ($set.ContainsKey('Perf')) { Restore-PerfState; Apply-PerfForProfile $p; Update-TriggerPriority }
     } catch { Write-Log "Applying category settings failed: $($_.Exception.Message)" }
 }
@@ -3938,6 +3946,7 @@ function Get-SectionSummary($S, [string]$Section) {
             if (-not $v) { $txt = "The default layout ($(if ($script:AppSettings.DefaultDisplayLayout) { $script:AppSettings.DefaultDisplayLayout } else { 'none set: displays stay as they are' }))" }
             elseif ($v -eq '(keep)') { $txt = "Displays aren't changed." }
             else { $txt = "Layout: $v" }
+            if ($S.VibranceOn) { $txt += "`nDigital vibrance: $($S.VibranceLevel)%" }
         }
         'Perf' {
             $f = $S.Perf; $o = @()
@@ -3951,7 +3960,6 @@ function Get-SectionSummary($S, [string]$Section) {
             if ([int]$f.KeyDelay -ge 0 -or [int]$f.KeyRate -ge 0) { $o += 'key repeat' }
             if ($f.BlockWinKey) { $o += 'Windows keys blocked' }
             if ($f.AccessKeysOff) { $o += 'Sticky Keys shortcuts off' }
-            if ($f.VibranceOn) { $o += "digital vibrance $($f.VibranceLevel)%" }
             if (@($f.DisabledCores).Count) { $o += "game kept off core(s) $(Format-CoreList ([int[]]@($f.DisabledCores)))" }
             if ($f.LowerBackground) { $o += "$(@($f.BackgroundApps).Count) background app(s) at $(Get-PriorityText $f.BackgroundPriority) priority" }
             $txt = if ($o.Count) { 'While active: ' + ($o -join ', ') + '.' } else { 'Nothing is changed.' }
@@ -5771,8 +5779,8 @@ function Apply-PerfForProfile($ProfileObj) {
     if ($perf.BlockWinKey -and $script:DarkUiOk) {
         try { [RigSwitchUi.WinKeyBlocker]::Start(); $st.WinKey = $true; $changed = $true; Write-Log "Windows key blocked while '$($ProfileObj.Name)' is active." } catch { Write-Log "Couldn't block the Windows key: $($_.Exception.Message)" }
     }
-    if ($perf.VibranceOn) {
-        if (Set-GpuVibrance ([int]$perf.VibranceLevel)) { $st.Vibrance = $true; $changed = $true }
+    if ($ProfileObj.VibranceOn) {
+        if (Set-GpuVibrance ([int]$ProfileObj.VibranceLevel)) { $st.Vibrance = $true; $changed = $true }
     }
     if ($perf.FlushDns) {
         try { Clear-DnsClientCache -ErrorAction Stop; Write-Log 'DNS cache flushed.' }
@@ -7825,6 +7833,21 @@ function Set-GpuVibrance([int]$Level, [switch]$Stock) {
     } catch { Write-Log "AMD saturation failed: $($_.Exception.Message)" }
     $script:VibranceActive = if ($Stock) { $null } else { $Level }
     return $ok
+}
+
+# Applies a profile's vibrance setting right away (profile active and its Displays page saved, or category changed)
+function Set-ProfileVibranceNow($P) {
+    if ($P.VibranceOn) {
+        if (Set-GpuVibrance ([int]$P.VibranceLevel)) {
+            if (-not $script:PerfState) { $script:PerfState = [pscustomobject]@{ PowerPrev = $null; UsbScheme = $null; UsbAc = $null; UsbDc = $null; MousePrev = $null; Closed = @(); RestartClosed = $false } }
+            $script:PerfState | Add-Member -NotePropertyName Vibrance -NotePropertyValue $true -Force
+            Save-Config
+        }
+    } elseif ($null -ne $script:VibranceActive) {
+        [void](Set-GpuVibrance 0 -Stock)
+        if ($script:PerfState) { $script:PerfState | Add-Member -NotePropertyName Vibrance -NotePropertyValue $false -Force }
+        Save-Config
+    }
 }
 
 # Monitors switching on/off can reset vibrance in the driver: put the profile's level back
@@ -11448,9 +11471,9 @@ function Load-ProfileEditor {
     $ui.PerfKeyRate.SelectedIndex = [int]$p.Perf.KeyRate + 1
     $ui.PerfWinKey.Checked = [bool]$p.Perf.BlockWinKey
     $ui.PerfAccess.Checked = [bool]$p.Perf.AccessKeysOff
-    $ui.PerfVib.Checked = [bool]$p.Perf.VibranceOn
-    $ui.PerfVibLevel.Value = [Math]::Max(0, [Math]::Min(100, [int]$p.Perf.VibranceLevel))
-    $ui.PerfVib.Enabled = $script:GpuOk; $ui.PerfVibLevel.Enabled = $script:GpuOk
+    $ui.PDispVib.Checked = [bool]$p.VibranceOn
+    $ui.PDispVibLevel.Value = [Math]::Max(0, [Math]::Min(100, [int]$p.VibranceLevel))
+    $ui.PDispVib.Enabled = $script:GpuOk; $ui.PDispVibLevel.Enabled = $script:GpuOk
     $ui.PerfCoresWork = [int[]]@($p.Perf.DisabledCores)
     Update-PerfCoresText
     $ui.PerfBg.Checked = [bool]$p.Perf.LowerBackground
@@ -13665,7 +13688,7 @@ $script:UiTipText = [ordered]@{
     BtnDashUpdate   = 'Checks GitHub for a newer version of this app.'
     DashProfiles    = 'Every profile with its status, controllers, trigger programs and usage stats.'
     # Profiles
-    PerfVib         = 'Sets NVIDIA digital vibrance (or saturation on a dedicated AMD card) while this profile is active; the driver default comes back afterwards.'
+    PDispVib        = 'Sets NVIDIA digital vibrance (or saturation on a dedicated AMD card) while this profile is active; the driver default comes back afterwards.'
     BtnPerfCores    = 'Choose which CPU cores the trigger programs may use. Many CS2 players keep the game off core 0.'
     PerfBg          = 'While this profile is active, the apps listed below run at a lower priority so the game gets the CPU first. Their priority is put back afterwards.'
     ProfileList     = 'Your profiles, grouped by category. Click the arrow on a category to open or close it, right-click for more. When several trigger programs run at once, the profile nearest the top wins.'
@@ -14049,7 +14072,7 @@ function Initialize-ManagerWindow {
     $segBar = New-SegmentBar $ui $pt 290 60 802
     $cProf.Controls.AddRange(@($ui.ProfileTitle, $ui.ProfileSub, $ui.PCatLabel, $ui.PCat, $ui.PInherit, $segBar, $ptHost))
     $PW = 794; $PH = 516
-    $cPc = New-UiCanvas $PW $PH; $cPau = New-UiCanvas $PW $PH; $cPp = New-UiCanvas $PW 720; $cPd = New-UiCanvas $PW $PH
+    $cPc = New-UiCanvas $PW $PH; $cPau = New-UiCanvas $PW $PH; $cPp = New-UiCanvas $PW 690; $cPd = New-UiCanvas $PW $PH
 
     # ----- Controllers page -----
     $ctlHint = New-UiLabel 'Tick the controllers this profile uses. They are enabled while it is active; controllers that only other profiles use are disabled. The order of the ticked rows is the order used below.' 10 6 ($PW - 20) 36 'Top,Left,Right'
@@ -14150,7 +14173,17 @@ function Initialize-ManagerWindow {
     $lpd1 = New-UiLabel ("When the profile turns on, the monitors switch to this layout: monitors not in it are turned off, the ones in it are turned on with their saved primary, position, resolution and refresh rate. " +
         "When it ends, the default layout from the Displays page is used again.`n`nUse the default: whatever the Displays page sets for 'no profile active'.`nDon't change: leave the monitors as they are.") 16 124 ($PW - 40) 120 'Top,Left,Right'
     $lpd1.ForeColor = $script:Theme.Muted
-    $cPd.Controls.AddRange(@($lpd0, $ui.PDispLayout, $ui.BtnPDispOpen, $ui.PDispInfo, $lpd1, $ui.BtnPDispSave))
+    $lpd2 = New-UiLabel 'Colour while this profile is active:' 10 262 400 20
+    $lpd2.Font = $ui.FontBold
+    $ui.PDispVib = New-Object System.Windows.Forms.CheckBox
+    $ui.PDispVib.Text = 'Digital vibrance:'; $ui.PDispVib.Location = UiPt 16 292; $ui.PDispVib.Size = UiSz 140 24
+    $ui.PDispVibLevel = New-Object System.Windows.Forms.NumericUpDown
+    $ui.PDispVibLevel.Minimum = 0; $ui.PDispVibLevel.Maximum = 100; $ui.PDispVibLevel.Location = UiPt 160 292; $ui.PDispVibLevel.Size = UiSz 64 24
+    $lpd3 = New-UiLabel '%' 228 295 20 20
+    $lpd4 = New-UiLabel ("NVIDIA digital vibrance (on a dedicated AMD card: saturation). 50% is the driver default, 100% the most colourful. " +
+        "The default comes back when the profile ends, and the level is set again after the monitors switch.") 16 324 ($PW - 40) 40 'Top,Left,Right'
+    $lpd4.ForeColor = $script:Theme.Muted
+    $cPd.Controls.AddRange(@($lpd0, $ui.PDispLayout, $ui.BtnPDispOpen, $ui.PDispInfo, $lpd1, $lpd2, $ui.PDispVib, $ui.PDispVibLevel, $lpd3, $lpd4, $ui.BtnPDispSave))
 
     # ----- Performance page -----
     $lp0 = New-UiLabel 'While this profile is active:' 10 10 400 20
@@ -14196,31 +14229,25 @@ function Initialize-ManagerWindow {
     $li5.ForeColor = $script:Theme.Muted
     $gbI.Controls.AddRange(@($li1, $ui.PerfPointer, $li2, $ui.PerfScroll, $li3, $ui.PerfKeyDelay, $li4, $ui.PerfKeyRate, $ui.PerfWinKey, $ui.PerfAccess, $li5))
     $gbG = New-Object System.Windows.Forms.GroupBox
-    $gbG.Text = 'Display colour, CPU cores and background apps'; $gbG.Location = UiPt 10 406; $gbG.Size = UiSz ($PW - 20) 196; $gbG.Anchor = 'Top,Left,Right'
-    $ui.PerfVib = New-Object System.Windows.Forms.CheckBox
-    $ui.PerfVib.Text = 'Digital vibrance:'; $ui.PerfVib.Location = UiPt 12 26; $ui.PerfVib.Size = UiSz 140 24
-    $ui.PerfVibLevel = New-Object System.Windows.Forms.NumericUpDown
-    $ui.PerfVibLevel.Minimum = 0; $ui.PerfVibLevel.Maximum = 100; $ui.PerfVibLevel.Location = UiPt 156 26; $ui.PerfVibLevel.Size = UiSz 64 24
-    $lg1 = New-UiLabel '% (NVIDIA; saturation on a dedicated AMD card). 50% is the driver default, 100% the most colourful.' 226 29 ($PW - 270) 20
-    $lg1.ForeColor = $script:Theme.Muted
-    $lg2 = New-UiLabel 'Game CPU cores:' 12 64 120
-    $ui.PerfCoresText = New-UiLabel 'All cores' 136 64 280 20
-    $ui.BtnPerfCores = New-UiButton 'Choose cores...' 420 58 140 30
-    $lg3 = New-UiLabel 'Keeps the trigger programs off the unticked cores (CPU affinity).' 566 64 ($PW - 610) 20
+    $gbG.Text = 'CPU cores and background apps'; $gbG.Location = UiPt 10 406; $gbG.Size = UiSz ($PW - 20) 160; $gbG.Anchor = 'Top,Left,Right'
+    $lg2 = New-UiLabel 'Game CPU cores:' 12 30 120
+    $ui.PerfCoresText = New-UiLabel 'All cores' 136 30 280 20
+    $ui.BtnPerfCores = New-UiButton 'Choose cores...' 420 24 140 30
+    $lg3 = New-UiLabel 'Keeps the trigger programs off the unticked cores (CPU affinity).' 566 30 ($PW - 610) 20
     $lg3.ForeColor = $script:Theme.Muted
     $ui.PerfBg = New-Object System.Windows.Forms.CheckBox
-    $ui.PerfBg.Text = 'Lower the priority of background apps to'; $ui.PerfBg.Location = UiPt 12 100; $ui.PerfBg.Size = UiSz 272 24
+    $ui.PerfBg.Text = 'Lower the priority of background apps to'; $ui.PerfBg.Location = UiPt 12 64; $ui.PerfBg.Size = UiSz 272 24
     $ui.PerfBgPrio = New-Object System.Windows.Forms.ComboBox
-    $ui.PerfBgPrio.DropDownStyle = 'DropDownList'; $ui.PerfBgPrio.Location = UiPt 288 99; $ui.PerfBgPrio.Size = UiSz 140 24
+    $ui.PerfBgPrio.DropDownStyle = 'DropDownList'; $ui.PerfBgPrio.Location = UiPt 288 63; $ui.PerfBgPrio.Size = UiSz 140 24
     [void]$ui.PerfBgPrio.Items.AddRange(@('Below normal', 'Idle (lowest)'))
-    $lg4 = New-UiLabel 'Apps (process names, comma-separated; wildcards like discord* work):' 12 134 ($PW - 50) 20
+    $lg4 = New-UiLabel 'Apps (process names, comma-separated; wildcards like discord* work):' 12 98 ($PW - 50) 20
     $ui.PerfBgApps = New-Object System.Windows.Forms.TextBox
-    $ui.PerfBgApps.Location = UiPt 12 156; $ui.PerfBgApps.Size = UiSz ($PW - 150) 24; $ui.PerfBgApps.Anchor = 'Top,Left,Right'
-    $ui.BtnPerfBgReset = New-UiButton 'Defaults' ($PW - 132) 153 92 30 'Top,Right'
-    $gbG.Controls.AddRange(@($ui.PerfVib, $ui.PerfVibLevel, $lg1, $lg2, $ui.PerfCoresText, $ui.BtnPerfCores, $lg3, $ui.PerfBg, $ui.PerfBgPrio, $lg4, $ui.PerfBgApps, $ui.BtnPerfBgReset))
-    $lp4 = New-UiLabel "Everything on this page is put back when the profile ends (or at the next start after a crash). Apps to close are on the Triggers & Apps page." 16 614 ($PW - 200) 40 'Top,Left,Right'
+    $ui.PerfBgApps.Location = UiPt 12 120; $ui.PerfBgApps.Size = UiSz ($PW - 150) 24; $ui.PerfBgApps.Anchor = 'Top,Left,Right'
+    $ui.BtnPerfBgReset = New-UiButton 'Defaults' ($PW - 132) 117 92 30 'Top,Right'
+    $gbG.Controls.AddRange(@($lg2, $ui.PerfCoresText, $ui.BtnPerfCores, $lg3, $ui.PerfBg, $ui.PerfBgPrio, $lg4, $ui.PerfBgApps, $ui.BtnPerfBgReset))
+    $lp4 = New-UiLabel "Everything on this page is put back when the profile ends (or at the next start after a crash). Apps to close are on the Triggers & Apps page." 16 578 ($PW - 200) 40 'Top,Left,Right'
     $lp4.ForeColor = $script:Theme.Muted
-    $ui.BtnPerfSave = New-UiButton 'Save' ($PW - 150) 676 140 30 'Bottom,Right' $true
+    $ui.BtnPerfSave = New-UiButton 'Save' ($PW - 150) 646 140 30 'Bottom,Right' $true
     $cPp.Controls.AddRange(@($lp0, $lp1, $ui.PerfPlan, $lp2, $ui.PerfUsb, $ui.PerfMouse, $ui.PerfDns, $lp3, $ui.PerfPrio, $gbI, $gbG, $lp4, $ui.BtnPerfSave))
 
     # ================= Devices tab =================
@@ -15042,12 +15069,14 @@ function Register-ManagerEvents {
         $p = $script:UI.EditorProfile; if (-not $p) { return }
         $i = $script:UI.PDispLayout.SelectedIndex
         $p.DisplayLayout = if ($i -le 0) { '' } elseif ($i -eq 1) { '(keep)' } else { [string]$script:UI.PDispLayout.Items[$i] }
+        $p.VibranceOn = $script:UI.PDispVib.Checked
+        $p.VibranceLevel = [int]$script:UI.PDispVibLevel.Value
         Save-Config
-        Write-Log "Display layout for '$($p.Name)': $(if (-not $p.DisplayLayout) { 'default' } elseif ($p.DisplayLayout -eq '(keep)') { 'unchanged' } else { $p.DisplayLayout })."
+        Write-Log "Displays for '$($p.Name)': layout $(if (-not $p.DisplayLayout) { 'default' } elseif ($p.DisplayLayout -eq '(keep)') { 'unchanged' } else { $p.DisplayLayout }), vibrance $(if ($p.VibranceOn) { "$($p.VibranceLevel)%" } else { 'off' })."
         if ($script:ActiveProfileName -eq $p.Name) {
             Set-Busy 'Switching displays...'
-            try { Set-DisplayForProfile $p } finally { Clear-Busy 'Display layout saved and applied.' }
-        } else { $script:UI.StatusText.Text = 'Display layout saved. It applies when the profile activates.' }
+            try { Set-DisplayForProfile $p; Set-ProfileVibranceNow $p } finally { Clear-Busy 'Display settings saved and applied.' }
+        } else { $script:UI.StatusText.Text = 'Display settings saved. They apply when the profile activates.' }
     })
 
     # ----- Keyboard & Mouse tab -----
@@ -15316,8 +15345,6 @@ function Register-ManagerEvents {
         $p.Perf.KeyRate = $script:UI.PerfKeyRate.SelectedIndex - 1
         $p.Perf.BlockWinKey = $script:UI.PerfWinKey.Checked
         $p.Perf.AccessKeysOff = $script:UI.PerfAccess.Checked
-        $p.Perf.VibranceOn = $script:UI.PerfVib.Checked
-        $p.Perf.VibranceLevel = [int]$script:UI.PerfVibLevel.Value
         $p.Perf.DisabledCores = [int[]]@($script:UI.PerfCoresWork)
         $p.Perf.LowerBackground = $script:UI.PerfBg.Checked
         $p.Perf.BackgroundPriority = $script:BackgroundPriorityChoices[[Math]::Max(0, $script:UI.PerfBgPrio.SelectedIndex)]

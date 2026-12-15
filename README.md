@@ -6,7 +6,7 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 **Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude. This tool is designed for me. If you find a use, awesome!
 
-**Current version: 9.0.0**
+**Current version: 9.0.1**
 
 ## Quick Start
 
@@ -30,7 +30,7 @@ You create **profiles** (for example *Space* and *Racing*) and give each one **t
 - **Set displays:** switch to a saved monitor layout and put your app windows back where they belong.
 - **Use mic hotkeys:** push-to-talk, push-to-mute or toggle.
 - **Change performance and input:** power plan, USB power saving, process priority, pointer speed, Windows key blocking and more.
-- **Tune the game itself:** digital vibrance (NVIDIA, or saturation on a dedicated AMD card), which CPU cores the game may use, and lower priority for background apps (Chrome, Edge, Firefox, Discord, Spotify and OneDrive out of the box). All of it is undone when the profile ends.
+- **Tune the game itself:** digital vibrance on the profile's Displays page (NVIDIA, or saturation on a dedicated AMD card); which CPU cores the game may use and lower priority for background apps (Chrome, Edge, Firefox, Discord, Spotify and OneDrive out of the box) on its Performance page. All of it is undone when the profile ends.
 
 Everything a profile changes is put back when it ends.
 

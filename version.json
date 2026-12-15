@@ -1,5 +1,5 @@
 {
-  "version": "9.0.0",
-  "notes": "New per-profile options on the Performance page: digital vibrance, which CPU cores the game uses, and lower priority for background apps (Chrome, Edge, Firefox, Discord, Spotify, OneDrive).",
-  "sha256": "14ccdd2055579b106339a5b24c8db0ecb389589bf8e5bfc4e7f58c83614c264d"
+  "version": "9.0.1",
+  "notes": "Digital vibrance moved to each profile's Displays page (your settings are kept).",
+  "sha256": "5ee7170375c44ad1797ff088d8dadc6cdad1f493296afd5140fb03805d09d886"
 }
