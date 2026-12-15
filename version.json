@@ -1,5 +1,5 @@
 {
-  "version": "8.9.2",
-  "notes": "Window positions: apps that update into new folders (Discord) are found again, windows like the HWiNFO sensors are captured, and Move windows now reports what it couldn't place.",
-  "sha256": "d168ae335d357c6a4e2b9a552315e2ce5af6570d007d94e6215a0a476c32b860"
+  "version": "8.9.3",
+  "notes": "Update now: RigSwitch opens PowerShell with the update command ready, so updating is one press of Enter.",
+  "sha256": "2bee46e924c25a1c5a1e9035852def68fc71f2c120eacc0eb4a59e5963d283eb"
 }

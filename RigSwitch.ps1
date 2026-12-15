@@ -36,7 +36,7 @@
 #>
 
 # Bump this before publishing a new release: running copies compare it with the published script to detect updates.
-$script:AppVersion  = '8.9.2'
+$script:AppVersion  = '8.9.3'
 $script:AppName     = 'RigSwitch'
 # Project page, opened in your browser from Settings and the Dashboard. RigSwitch itself makes no network connections.
 $script:ProjectPage = 'https://github.com/ranalli/RigSwitch'
@@ -3540,9 +3540,33 @@ function Check-ForUpdate([bool]$Silent = $false) {
     }
     $notes = if ($info.notes) { "`n`n$([string]$info.notes)" } else { '' }
     $r = [System.Windows.Forms.MessageBox]::Show(
-        "RigSwitch $latest is available (you have $mine).$notes`n`nOpen the update instructions? Updating is one command you paste into PowerShell; your profiles and settings are kept.",
-        "$($script:AppName) - Update available", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Information)
-    if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { try { Start-Process "$($script:ProjectPage)#updating" } catch { } }
+        "RigSwitch $latest is available (you have $mine).$notes`n`nYes: update now. A PowerShell window opens with the update command ready; press Enter to run it. Your profiles and settings are kept.`nNo: show the update instructions.`nCancel: not now.",
+        "$($script:AppName) - Update available", [System.Windows.Forms.MessageBoxButtons]::YesNoCancel, [System.Windows.Forms.MessageBoxIcon]::Information)
+    if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { Open-UpdateConsole }
+    elseif ($r -eq [System.Windows.Forms.DialogResult]::No) { try { Start-Process "$($script:ProjectPage)#updating" } catch { } }
+}
+
+# The same one-line command as the README. RigSwitch never runs it: it only puts it in front of you.
+$script:UpdateCommand = '$d = "$env:LOCALAPPDATA\RigSwitch"; $f = "$d\RigSwitch.ps1"; New-Item -ItemType Directory -Path $d -Force | Out-Null; Invoke-WebRequest ''https://raw.githubusercontent.com/ranalli/RigSwitch/refs/heads/main/RigSwitch.ps1'' -OutFile $f -UseBasicParsing; Unblock-File $f; Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$f`""'
+
+# Copies the update command and opens a PowerShell window with it typed at the prompt (from the clipboard).
+# Nothing runs until you press Enter; if the prompt stays empty, right-click pastes it.
+function Open-UpdateConsole {
+    $copied = $false
+    try { Set-Clipboard -Value $script:UpdateCommand; $copied = $true } catch { try { [System.Windows.Forms.Clipboard]::SetText($script:UpdateCommand); $copied = $true } catch { } }
+    if (-not $copied) {
+        [void][System.Windows.Forms.MessageBox]::Show("Couldn't copy the update command. The instructions page will open instead.", "$($script:AppName) - Update")
+        try { Start-Process "$($script:ProjectPage)#updating" } catch { }
+        return
+    }
+    $init = 'Write-Host ''RigSwitch update: press Enter to run the command below. It is also on your clipboard (right-click pastes it).'' -ForegroundColor Green; $null = Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -MaxTriggerCount 1 -Action { try { [Microsoft.PowerShell.PSConsoleReadLine]::Insert((Get-Clipboard -Raw).Trim()) } catch { } }'
+    try {
+        Start-Process powershell.exe -ArgumentList @('-NoExit', '-NoProfile', '-Command', $init)
+        Write-Log 'Update: opened PowerShell with the update command ready.'
+    } catch {
+        Write-Log "Update: couldn't open PowerShell - $($_.Exception.Message)"
+        [void][System.Windows.Forms.MessageBox]::Show("Couldn't open PowerShell. The update command is on your clipboard: open PowerShell, paste it and press Enter.", "$($script:AppName) - Update")
+    }
 }
 
 # ---------- Configuration Management ----------

@@ -6,7 +6,7 @@ A lightweight Windows system tray utility that switches your rig to match the ga
 
 **Full disclosure:** RigSwitch began as a PowerShell script I wrote in 2020. Its job was to disable my joysticks whenever I closed a game, for two reasons: so my PC could go to sleep, and so the joysticks couldn't send phantom inputs to other games. You've probably seen that problem with console ports on PC. A stray joystick input makes the game think you're on a controller instead of mouse and keyboard, and the button prompts switch over. Since then, the script has been greatly expanded with the help of Claude. This tool is designed for me. If you find a use, awesome!
 
-**Current version: 8.9.2**
+**Current version: 8.9.3**
 
 ## Quick Start
 
@@ -18,7 +18,7 @@ $d = "$env:LOCALAPPDATA\RigSwitch"; $f = "$d\RigSwitch.ps1"; New-Item -ItemType 
 
 Accept the UAC prompt (RigSwitch needs administrator rights to switch devices). On first run it adds a **RigSwitch** Desktop shortcut and asks whether to launch at startup and check for new versions.
 
-**Updating:** paste the same line again. The running RigSwitch closes and the new version takes over, keeping your profiles and settings. RigSwitch tells you when there's a new version (**Check for updates...** or the optional check at startup), but never downloads anything itself. Versions 8.8.5 and earlier can't hand over, so exit them from the tray first.
+**Updating:** when RigSwitch finds a new version (**Check for updates...** or the optional check at startup), choose **Yes** and a PowerShell window opens with this same command already typed: press Enter. Or paste the line above yourself. The running RigSwitch closes and the new version takes over, keeping your profiles and settings. RigSwitch never downloads or runs anything itself. Versions 8.8.5 and earlier can't hand over, so exit them from the tray first.
 
 ## How it works
 
