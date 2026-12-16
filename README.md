@@ -48,6 +48,15 @@ Each profile has pages for **Controllers**, **Triggers & Apps**, **Audio & Mic**
 
 - **Categories:** group profiles (for example *Racing* and *Flight*). Click a category's arrow to open or close it. Use **New > New category...**, the **Category** box on a profile, or right-click a profile to move it.
 - **Shared settings:** a category has the same pages as a profile, except trigger programs. On any page of a profile, tick **Use the category settings** to take that page from the category. Changes to the category then reach every profile using it, including the active one. Untick it to get the profile's own settings back.
+- **Displays page:** the monitor layout and digital vibrance for the profile.
+- **Performance & input page:** power plan, USB selective suspend, trigger program priority, keyboard and mouse settings, which CPU cores the game may use, and lower priority for background apps.
+
+<table>
+<tr>
+<td><img src="screenshots/profile-displays.png" alt="A profile's Displays page"></td>
+<td><img src="screenshots/profile-performance.png" alt="A profile's Performance & input page"></td>
+</tr>
+</table>
 
 ### Devices and controllers
 
